@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0] - Unreleased
 
+### Added
+
+- Pull requests targeting `main` must update `README.md` and `CHANGELOG.md`.
+  The `docs-gate` CI check enforces this. The `skip-docs-gate` label is a
+  documented bypass for the rare case where those files should not change,
+  and should be used only with a written justification on the pull request.
+
 ### Changed
 
 - Production MCP callers must supply exact-action authorization and a shared

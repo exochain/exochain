@@ -1,0 +1,88 @@
+# Copyright 2026 Exochain Foundation
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at:
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Docs gate
+#
+# Every pull request targeting main must change README.md and CHANGELOG.md.
+# Apply the skip-docs-gate label only when that requirement cannot reasonably
+# be met, and explain why on the pull request. The job still runs and records
+# the bypass so a required status check can go green.
+
+name: Docs gate
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - unlabeled
+      - ready_for_review
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  docs-gate:
+    name: docs-gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require README.md and CHANGELOG.md changes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BYPASS_LABEL: skip-docs-gate
+        run: |
+          set -euo pipefail
+
+          required=(README.md CHANGELOG.md)
+
+          labels="$(gh api --paginate "repos/${REPO}/issues/${PR}/labels" --jq '.[].name')"
+          if printf '%s\n' "$labels" | grep -Fxq "${BYPASS_LABEL}"; then
+            echo "Label '${BYPASS_LABEL}' is present. Bypassing the docs-gate file requirement."
+            echo "This bypass is for exceptional cases only and should be justified on the pull request."
+            exit 0
+          fi
+
+          files="$(gh api --paginate "repos/${REPO}/pulls/${PR}/files" --jq '.[].filename')"
+          echo "Changed files:"
+          printf '%s\n' "$files"
+
+          missing=()
+          for path in "${required[@]}"; do
+            if ! printf '%s\n' "$files" | grep -Fxq "$path"; then
+              missing+=("$path")
+            fi
+          done
+
+          if ((${#missing[@]} > 0)); then
+            echo
+            echo "docs-gate failed: this pull request to main must update:"
+            printf '  - %s\n' "${required[@]}"
+            echo
+            echo "Missing from the changed files:"
+            printf '  - %s\n' "${missing[@]}"
+            echo
+            echo "Update those files, or apply the '${BYPASS_LABEL}' label with a written justification if this change truly should not touch them."
+            exit 1
+          fi
+
+          echo "docs-gate passed: README.md and CHANGELOG.md are both in the changed files."
