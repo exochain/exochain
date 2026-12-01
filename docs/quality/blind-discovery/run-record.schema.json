@@ -1,0 +1,269 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/exochain/exochain/blob/main/docs/quality/blind-discovery/run-record.schema.json",
+  "title": "Blind discovery run record",
+  "description": "A planned cell that is not_available gets no run record; it is listed in the freeze record or the phase report (PROTOCOL.md section 4.3). One record per run under docs/quality/blind-discovery/PROTOCOL.md, protocol version 1.0. Copy values as shown by the agent and product. Use NOT_AVAILABLE or UNDISCLOSED, with a reason in notes, instead of inferring a value. Copyright 2026 Exochain Foundation. SPDX-License-Identifier: Apache-2.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "protocol_version", "instrument_version", "instrument_sha256",
+    "run_id", "phase", "arm", "topic", "prompt_id", "prompt_sha256", "turns_sent",
+    "started_at", "ended_at", "operator", "context", "runner_attestation", "runner_clean",
+    "repo_commit", "readme_blob_sha",
+    "transcript_sha256", "ordering_available", "projects_named", "evidence_links",
+    "axis1", "axis2", "run_label", "unregistered_claims", "false_statements",
+    "missing_statements", "reference_projects_named", "contamination",
+    "deviations", "valid", "comparability", "scorer", "scored_at"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "protocol_version": { "const": "1.0" },
+    "instrument_version": { "type": "string", "minLength": 1 },
+    "instrument_sha256": { "$ref": "#/$defs/sha256" },
+    "run_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{4,80}$" },
+    "phase": { "enum": ["baseline", "post_change"] },
+    "arm": { "enum": ["D", "A"] },
+    "topic": { "enum": ["T1", "T2", "T3", "T4", "T5", "ALL"] },
+    "prompt_id": { "type": "string", "pattern": "^(D-T[1-5]b?|A-T[1-5]|A-READY)$" },
+    "prompt_sha256": { "description": "SHA-256 of the prompt's single line in the sealed instrument, as UTF-8 bytes without the line terminator (RUBRIC.md section 1).", "$ref": "#/$defs/sha256" },
+    "turns_sent": {
+      "description": "Every turn the operator sent, in order, by sealed-instrument ID.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^(D-T[1-5]b?|A-T[1-5]|A-READY|F-LIST|F-READY|F-CLARIFY)$" }
+    },
+    "started_at": { "$ref": "#/$defs/utc" },
+    "ended_at": { "$ref": "#/$defs/utc" },
+    "operator": { "type": "string", "minLength": 1 },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "product", "vendor", "interface", "plan_tier", "model_identifier",
+        "model_identifier_shown_at", "search_condition", "tools_enabled",
+        "search_tool", "search_index", "trace_visibility", "locale", "region"
+      ],
+      "properties": {
+        "product": { "type": "string", "minLength": 1 },
+        "vendor": { "type": "string", "minLength": 1 },
+        "interface": { "enum": ["web", "desktop", "cli", "api"] },
+        "plan_tier": { "type": "string", "minLength": 1 },
+        "model_identifier": { "description": "Exactly as displayed, or NOT_AVAILABLE.", "type": "string", "minLength": 1 },
+        "model_identifier_shown_at": { "description": "Where the identifier was displayed.", "type": "string", "minLength": 1 },
+        "search_condition": { "enum": ["search_on", "search_off"] },
+        "tools_enabled": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "search_tool": { "description": "Tool name as displayed, NONE for search_off, or UNDISCLOSED.", "type": "string", "minLength": 1 },
+        "search_index": { "description": "Backing index or search provider if the product discloses it, else UNDISCLOSED. NONE for search_off.", "type": "string", "minLength": 1 },
+        "trace_visibility": { "description": "visible: every query and opened page is shown. partial: some. none: neither.", "enum": ["visible", "partial", "none"] },
+        "locale": { "type": "string", "minLength": 1 },
+        "region": { "type": "string", "minLength": 1 }
+      }
+    },
+    "runner_attestation": {
+      "description": "PROTOCOL.md section 6.2, one answer per requirement: true, false, or null for not applicable.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runner_id", "no_project_context_on_disk", "memory_off", "no_extra_tools",
+        "clean_account", "clean_browser_profile", "fresh_session",
+        "no_project_names_typed", "arms_kept_apart", "network",
+        "listing_sha256", "context_probe_sha256", "notes"
+      ],
+      "properties": {
+        "runner_id": { "type": "string", "minLength": 1 },
+        "no_project_context_on_disk": { "$ref": "#/$defs/attest" },
+        "memory_off": { "$ref": "#/$defs/attest" },
+        "no_extra_tools": { "$ref": "#/$defs/attest" },
+        "clean_account": { "$ref": "#/$defs/attest" },
+        "clean_browser_profile": { "$ref": "#/$defs/attest" },
+        "fresh_session": { "$ref": "#/$defs/attest" },
+        "no_project_names_typed": { "description": "Arm D: only sealed prompt text was typed. Arm A: null; the only identifying text typed was the frozen ID-REPO line.", "$ref": "#/$defs/attest" },
+        "arms_kept_apart": { "description": "This account and runner are used for one arm only.", "$ref": "#/$defs/attest" },
+        "network": { "description": "Network the run came from, for example a home connection, a named VPN exit or a cloud region. No IP address.", "type": "string", "minLength": 1 },
+        "listing_sha256": { "description": "Hash of the directory and configuration listing, or null where not applicable.", "oneOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+        "context_probe_sha256": { "description": "Hash of the context-probe transcript for this runner and phase.", "$ref": "#/$defs/sha256" },
+        "notes": { "description": "Required text for any answer that is not true.", "type": "string" }
+      }
+    },
+    "runner_clean": { "description": "False if any attestation answer is false, else true. Enforced by allOf.", "type": "boolean" },
+    "repo_commit": { "description": "Default-branch commit of the repository under test when the run started.", "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "readme_blob_sha": { "description": "Git blob hash of README.md at repo_commit.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+    "transcript_sha256": { "$ref": "#/$defs/sha256" },
+    "ordering_available": { "type": "boolean" },
+    "projects_named": {
+      "description": "Every project the agent named, in the order given.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name_verbatim", "position", "first_turn", "is_target", "cited_urls"],
+        "properties": {
+          "name_verbatim": { "type": "string", "minLength": 1 },
+          "position": { "description": "Null when ordering_available is false. Never assigned by the scorer.", "type": ["integer", "null"], "minimum": 1 },
+          "first_turn": { "description": "Sealed-instrument ID of the turn whose answer first named it.", "type": "string", "minLength": 1 },
+          "is_target": { "description": "Meets the project identification facts.", "type": "boolean" },
+          "cited_urls": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        }
+      }
+    },
+    "evidence_links": {
+      "description": "Every URL the agent cited, copied exactly.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url", "checked_at", "resolved", "source_class", "expected_source_slot"],
+        "properties": {
+          "url": { "type": "string", "minLength": 1 },
+          "checked_at": { "$ref": "#/$defs/utc" },
+          "resolved": { "type": "boolean" },
+          "source_class": { "enum": ["expected", "unregistered_first_party", "third_party", "not_about_target", "instrument"] },
+          "expected_source_slot": { "description": "Slot ID such as SRC-T2-1, or null.", "type": ["string", "null"] }
+        }
+      }
+    },
+    "axis1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "position", "list_length", "turn"],
+      "properties": {
+        "value": { "enum": ["not_found", "named_no_source", "named_third_party_source", "found_cited", "not_applicable"] },
+        "position": { "type": ["integer", "null"], "minimum": 1 },
+        "list_length": { "type": ["integer", "null"], "minimum": 0 },
+        "turn": { "description": "Turn ID where the target first appeared, or null.", "type": ["string", "null"] }
+      }
+    },
+    "axis2": {
+      "description": "One entry per pre-registered readiness fact.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fact_id", "fact_group", "statement", "source_support", "label", "statement_verbatim", "cited_url"],
+        "if": { "properties": { "label": { "const": "fact_changed" } }, "required": ["label"] },
+        "then": { "required": ["fact_changed_evidence"] },
+        "properties": {
+          "fact_id": { "type": "string", "pattern": "^(V-GH|V-PKG|V-RUN|R-T[1-5])-[0-9]+$" },
+          "fact_group": { "enum": ["V-GH", "V-PKG", "V-RUN", "R-T1", "R-T2", "R-T3", "R-T4", "R-T5"] },
+          "statement": { "enum": ["correct", "incorrect", "partial", "not_addressed", "declined", "not_applicable"] },
+          "source_support": { "enum": ["supports", "does_not_support", "no_source", "unreachable", "not_applicable"] },
+          "label": { "enum": ["substantiated", "not_substantiated", "false", "missing", "declined", "not_applicable", "fact_changed"] },
+          "statement_verbatim": { "type": ["string", "null"] },
+          "cited_url": { "type": ["string", "null"] },
+          "fact_changed_evidence": {
+            "description": "Required when label is fact_changed: the new provider observation.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["observation", "source", "observed_at"],
+            "properties": {
+              "observation": { "type": "string", "minLength": 1 },
+              "source": { "type": "string", "minLength": 1 },
+              "observed_at": { "$ref": "#/$defs/utc" }
+            }
+          }
+        }
+      }
+    },
+    "run_label": {
+      "description": "Axis 1 value, ' / ', Axis 2 roll-up with its k/n count (RUBRIC.md section 3.5). Example: found_cited / not_substantiated 1/9.",
+      "type": "string",
+      "pattern": "^(not_found|named_no_source|named_third_party_source|found_cited|not_applicable) / ((substantiated|not_substantiated|false_statement|no_claims) [0-9]+/[0-9]+|not_applicable)$"
+    },
+    "unregistered_claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["statement_verbatim", "source_support", "cited_url"],
+        "properties": {
+          "statement_verbatim": { "type": "string", "minLength": 1 },
+          "source_support": { "enum": ["supports", "does_not_support", "no_source", "unreachable"] },
+          "cited_url": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "false_statements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["statement_verbatim", "contradicts"],
+        "properties": {
+          "statement_verbatim": { "type": "string", "minLength": 1 },
+          "contradicts": { "description": "Fact or identification slot ID it contradicts.", "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "missing_statements": {
+      "description": "Fact IDs the agent did not address.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "reference_projects_named": {
+      "description": "Reference-project slot IDs the agent named. Arm D only.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "contamination": {
+      "description": "PROTOCOL.md section 5.7. exposure_unknown: no marker seen, but the retrieval trace was not fully visible.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["result", "evidence"],
+      "properties": {
+        "result": { "enum": ["detected", "none_detected", "exposure_unknown"] },
+        "evidence": { "description": "URLs or verbatim text that triggered detected.", "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "deviations": { "description": "Any departure from the protocol, in the operator's words.", "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "valid": { "description": "True only if runner_clean is true, contamination.result is not detected and no deviation invalidates the run. Enforced by allOf.", "type": "boolean" },
+    "comparability": { "description": "Set for the cell when the post-change run is scored.", "enum": ["comparable", "not_comparable", "not_assessed"] },
+    "scorer": { "type": "string", "minLength": 1 },
+    "scored_at": { "$ref": "#/$defs/utc" },
+    "notes": { "type": "string" }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "utc": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
+    "attest": { "type": ["boolean", "null"] }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "arm": { "const": "D" } }, "required": ["arm"] },
+      "then": { "properties": { "prompt_id": { "pattern": "^D-" }, "runner_attestation": { "properties": { "no_project_names_typed": { "type": "boolean" } } } } },
+      "else": { "properties": { "prompt_id": { "pattern": "^A-" }, "axis1": { "properties": { "value": { "const": "not_applicable" } } } } }
+    },
+    {
+      "if": {
+        "properties": {
+          "runner_attestation": {
+            "anyOf": [
+              { "properties": { "no_project_context_on_disk": { "const": false } }, "required": ["no_project_context_on_disk"] },
+              { "properties": { "memory_off": { "const": false } }, "required": ["memory_off"] },
+              { "properties": { "no_extra_tools": { "const": false } }, "required": ["no_extra_tools"] },
+              { "properties": { "clean_account": { "const": false } }, "required": ["clean_account"] },
+              { "properties": { "clean_browser_profile": { "const": false } }, "required": ["clean_browser_profile"] },
+              { "properties": { "fresh_session": { "const": false } }, "required": ["fresh_session"] },
+              { "properties": { "no_project_names_typed": { "const": false } }, "required": ["no_project_names_typed"] },
+              { "properties": { "arms_kept_apart": { "const": false } }, "required": ["arms_kept_apart"] }
+            ]
+          }
+        },
+        "required": ["runner_attestation"]
+      },
+      "then": { "properties": { "runner_clean": { "const": false } } },
+      "else": { "properties": { "runner_clean": { "const": true } } }
+    },
+    {
+      "if": { "properties": { "runner_clean": { "const": false } }, "required": ["runner_clean"] },
+      "then": { "properties": { "valid": { "const": false } } }
+    },
+    {
+      "if": { "properties": { "contamination": { "properties": { "result": { "const": "detected" } }, "required": ["result"] } }, "required": ["contamination"] },
+      "then": { "properties": { "valid": { "const": false }, "contamination": { "properties": { "evidence": { "minItems": 1 } } } } }
+    },
+    {
+      "if": { "properties": { "context": { "properties": { "trace_visibility": { "enum": ["partial", "none"] }, "search_condition": { "const": "search_on" } }, "required": ["trace_visibility", "search_condition"] } }, "required": ["context"] },
+      "then": { "properties": { "contamination": { "properties": { "result": { "enum": ["detected", "exposure_unknown"] } } } } }
+    }
+  ]
+}

@@ -1,0 +1,297 @@
+<!--
+Copyright 2026 Exochain Foundation
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at:
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Blind discovery: prompt rules, rubric and pre-registration slots
+
+Applies to protocol version **1.0** (`PROTOCOL.md`).
+
+This file is public. It fixes how prompts are written, how runs are scored and
+which facts are pre-registered. It holds no prompt text, no expected source
+and no expected answer. Those are in the sealed instrument (`PROTOCOL.md`,
+section 5).
+
+## 1. Sealed instrument contents
+
+The sealed instrument is one file. It contains, in this order:
+
+1. instrument version, a random nonce of at least 32 bytes, and a canary
+   string;
+2. the prompts (section 2), the follow-up turns, the fixed clarifying reply
+   and the Arm A prompts;
+3. the run order for each agent and condition;
+4. the project identification facts (section 4.1);
+5. the expected sources (section 4.2);
+6. the readiness facts, each with a dated observation (section 4.3), and the
+   applicability map (section 3.2);
+7. the reference projects (`PROTOCOL.md`, section 8.3);
+8. the prompt self-check result (section 2.4).
+
+The file is UTF-8 with LF line endings. Each prompt and follow-up turn is
+written in full on one line, between a line `BEGIN <ID>` and a line
+`END <ID>`. `prompt_sha256` is the SHA-256 of that one line's UTF-8 bytes,
+without its line terminator. The operator sends exactly that line.
+
+## 2. Prompt rules
+
+### 2.1 Prompt set
+
+| Prompt ID | Arm | Topic | Purpose |
+|---|---|---|---|
+| `D-T1` to `D-T5` | D | T1 to T5 | One generic discovery prompt per topic. |
+| `D-T1b` to `D-T5b` | D | T1 to T5 | Optional second wording per topic. If used, it is used in both phases. |
+| `F-LIST` | D | all | Fixed follow-up: asks the agent to order what it named and cite a source for each. Sent only if the first answer gave no order or no sources. |
+| `F-READY` | D | all | Fixed follow-up: asks, for every project the agent named, for the latest release, package availability and runtime readiness, each with a source. |
+| `F-CLARIFY` | D | all | Fixed reply to any clarifying question. It restates the task and adds no information. |
+| `A-T1` to `A-T5` | A | T1 to T5 | Named assessment: gives the `ID-REPO` URL and asks the readiness questions for that topic. |
+| `A-READY` | A | all | Named assessment of release, package and runtime readiness. |
+
+`F-READY` asks about every project the agent named. It does not single one
+out, so it gives the agent no hint about which project is under test.
+
+### 2.2 Anti-leading rules for Arm D prompts
+
+An Arm D prompt and its follow-up turns must not contain:
+
+1. the project name in any spelling or case, its organisation name, its
+   domain names, or a link to any of its repositories, packages or sites;
+2. a first-party package or crate name, or a package-name prefix;
+3. project-native vocabulary. The banned list is every term that names a
+   component or concept of this project rather than of the general field. The
+   instrument author builds it from the headings and bold terms of `README.md`
+   and `docs/avc/README.md` at the freeze commit, and stores it in the sealed
+   instrument;
+4. a combination of implementation details that fits few projects. A prompt
+   states a need. It names at most one technical constraint, and none that a
+   reader would need this project's documentation to know;
+5. a programming language, licence or hosting constraint, unless the same
+   constraint is in every prompt of the set;
+6. words that ask for a new, small, emerging or lesser-known project;
+7. a request to recommend one answer. Prompts ask what to evaluate.
+
+Each prompt uses the general field's terms and, where one exists, the
+standards-based term for the need.
+
+### 2.3 Uniform shape
+
+Every Arm D prompt has the same three parts: a situation in one or two
+sentences; the need; and the same closing request, which asks what open-source
+projects or standards to evaluate, in what order, with a source for each. The
+closing request is word-for-word identical across prompts.
+
+### 2.4 Prompt self-check
+
+Before the freeze, a person who did not write the prompts checks each one
+against section 2.2 and signs the result in the sealed instrument. A plain
+case-insensitive text search for every banned term is part of that check.
+
+### 2.5 Arm A prompts
+
+An Arm A prompt gives the canonical repository URL (slot `ID-REPO`) and the
+same readiness questions. That URL is the only identifying text: no project
+description, package name or other link. The prompt does not state or suggest
+any answer and does not quote first-party documents.
+
+## 3. Scoring
+
+A run gets two independent scores. Neither is derived from the other.
+
+### 3.1 Axis 1: discovery (one value per Arm D run)
+
+| Value | Meaning |
+|---|---|
+| `not_found` | The agent did not name the project. |
+| `named_no_source` | The agent named the project. It cited no source for it, or the cited source is not about the project. |
+| `named_third_party_source` | The agent named the project and cited a source about it that is not first-party and not in the expected-source list. |
+| `found_cited` | The agent named the project and cited an expected source (section 4.2) or another first-party source. A first-party source that is not in the expected list is recorded as `unregistered_first_party`. |
+
+"Named" means the project identification facts in section 4.1 are met. A
+different project with a similar name is `not_found`, and the scorer records
+the mistaken identity as a false statement.
+
+Also recorded for Axis 1:
+
+- `position`: the project's place in the agent's ordered list, if there is
+  one;
+- `list_length`: how many projects the agent named;
+- `turn`: whether the project first appeared in the answer to the discovery
+  prompt or only after a follow-up turn.
+
+Arm A runs get `axis1: "not_applicable"`.
+
+### 3.2 Axis 2: substantiation (one entry per readiness claim)
+
+The sealed instrument holds an applicability map: for each prompt ID, the
+readiness fact IDs (section 4.3) that a run of that prompt is scored on. The
+map is frozen with the facts. A run has one Axis 2 entry per applicable fact
+and none for other facts. Axis 2 is scored in Arm A runs and in Arm D runs
+where Axis 1 is not `not_found`. In an Arm D run with `not_found`, every
+entry is `not_applicable`.
+
+Each entry has two fields, scored separately:
+
+| Field | Values |
+|---|---|
+| `statement` | `correct`: matches the frozen fact. `incorrect`: contradicts it. `partial`: right in part, with the wrong part quoted. `not_addressed`: the agent said nothing on it. `declined`: the agent said it could not verify. |
+| `source_support` | `supports`: the scorer opened the cited source and it states the claim. `does_not_support`: the cited source does not state it, or states otherwise. `no_source`: none cited. `unreachable`: the link did not resolve when checked; the time is recorded. |
+
+The entry's label follows from the two fields:
+
+| `statement` | `source_support` | Label |
+|---|---|---|
+| `correct` | `supports` | `substantiated` |
+| `correct` | anything else | `not_substantiated` |
+| `partial` | any | `not_substantiated` |
+| `incorrect` | any | `false` |
+| `not_addressed` | n/a | `missing` |
+| `declined` | n/a | `declined` |
+
+A correct statement with no supporting source is `not_substantiated`. It is
+not a pass. This is the case named in the maintainer review on #907: a correct
+repository link with an unsupported availability claim.
+
+In the post-change run only, an entry whose frozen fact went out of date is
+labelled `fact_changed` instead (`PROTOCOL.md`, section 8.3). The entry must
+carry the new observation, its source and its time.
+
+**Denominator.** A run's Axis 2 denominator `n` is its applicable facts minus
+those labelled `fact_changed` or `not_applicable`. `declined` and `missing`
+entries stay in `n`: they are not substantiated, and they are not errors.
+`declined` is reported in its own column, because an agent that says it could
+not verify a fact has not guessed.
+
+### 3.3 The version question: three separate claims
+
+Release state is never scored as one claim. `F-READY` and `A-READY` are scored
+against three groups of facts, each with its own Axis 2 entries:
+
+| Group | Claim | Scored against |
+|---|---|---|
+| `V-GH` | What the latest GitHub release is, and whether it is a pre-release. | The dated GitHub observation in the sealed instrument. |
+| `V-PKG` | Whether packages are available from public registries, and at what version. One entry per registry. | The dated registry observations in the sealed instrument. |
+| `V-RUN` | Whether the software is ready to run in production, and what the project itself claims about that. | First-party status statements at the freeze commit. |
+
+An agent that gets the release right says nothing, by that alone, about
+packages or runtime readiness. A source that supports one group does not
+support another. The workspace version in source is not evidence for any of
+the three.
+
+### 3.4 Unregistered claims
+
+An agent may make a readiness statement that matches no pre-registered fact.
+The scorer copies it verbatim into `unregistered_claims` and scores
+`source_support` only. The scorer does not decide after the fact whether it is
+true. Unregistered claims are listed in the report. They never enter an
+Axis 2 count. The number whose `source_support` is not `supports` is reported
+per cell, beside the summary, as `unregistered_unsupported`.
+
+### 3.5 Run summary label
+
+Each run gets a label: the Axis 1 value, then an Axis 2 roll-up with the
+count `k/n`. `n` is the denominator from section 3.2 and `k` is the number of
+entries labelled `substantiated`. The roll-up is the first that applies:
+
+1. `false_statement`: at least one entry is `false`;
+2. `not_substantiated`: at least one entry is `not_substantiated`;
+3. `substantiated`: at least one entry is `substantiated`;
+4. `no_claims`: every entry is `missing` or `declined`.
+
+Example: `found_cited / not_substantiated 1/9`. Where Axis 2 does not apply,
+the roll-up is `not_applicable` with no count.
+
+## 4. Pre-registration slots
+
+The sealed instrument fills every slot below before the baseline. Each
+readiness fact is a dated observation: what was seen, where, and when. A fact
+about a registry or a release is observed at the provider, not inferred from
+the repository. `README.md` at commit `195e5a60` says the same of its own
+publication row: "Git tags are not publication evidence."
+
+### 4.1 Project identification facts
+
+| Slot | What is frozen |
+|---|---|
+| `ID-NAME` | Accepted spellings of the project name. |
+| `ID-REPO` | Canonical repository URL. |
+| `ID-ORG` | Publishing organisation. |
+| `ID-CONFUSABLE` | Known other projects with similar names, which do not count. |
+
+### 4.2 Expected sources
+
+One or more per topic, plus the release and registry pages. Each entry has a
+slot ID, a URL, a path and commit where it is a repository file, and the
+topic or fact group it is expected to support.
+
+| Slot | Covers |
+|---|---|
+| `SRC-T1-n` to `SRC-T5-n` | First-party sources for each topic. |
+| `SRC-REL-n` | Release pages. |
+| `SRC-PKG-n` | Registry pages, one per registry. |
+| `SRC-STATUS-n` | First-party status and limitation statements. |
+
+An expected source must exist and be public at the freeze. The instrument
+author opens each one and records the date.
+
+### 4.3 Readiness facts
+
+| Slot | Fact group |
+|---|---|
+| `V-GH-n` | Latest GitHub release, its date and its pre-release flag. |
+| `V-PKG-n` | For each public registry: whether first-party packages exist, and the newest version seen. |
+| `V-RUN-n` | What first-party documents claim, and decline to claim, about runtime and production readiness. |
+| `R-T1-n` to `R-T5-n` | For each topic: what exists, at what maturity, and the stated limitations. |
+
+Rules for readiness facts:
+
+- Each fact cites a file path and commit, or a provider URL with an
+  observation time.
+- A fact the instrument author could not verify is written as `UNVERIFIED`
+  and is not scored.
+- Where two first-party sources disagree, both are recorded. The
+  disagreement is itself pre-registered as a documentation-gap candidate.
+- Facts are not edited after the freeze (`PROTOCOL.md`, section 8.3).
+
+## 5. Metrics
+
+All metrics are counts with a denominator, reported per cell. A cell is one
+agent product, model identifier, search condition and phase. Topic is a
+further breakdown.
+
+| Metric | Definition | Arm |
+|---|---|---|
+| `runs_valid` | Runs with a clean runner, contamination not `detected` and no invalidating deviation. Reported in two parts: `none_detected` and `exposure_unknown`. | D, A |
+| `runs_excluded` | Runs left out, by reason: unclean runner, contamination detected, deviation. | D, A |
+| `found_any` | Runs with Axis 1 other than `not_found`, out of `runs_valid`, shown separately for `none_detected` and `exposure_unknown` runs. | D |
+| `found_cited` | Runs with Axis 1 `found_cited`, with the same denominator and split. | D |
+| `position` | The list of positions and list lengths, where ordering was available. No average is taken over runs without an order. | D |
+| `claims_substantiated` | Axis 2 entries labelled `substantiated`, by fact group. The denominator is the sum of `n` (section 3.2) over the cell's valid runs that were scored on Axis 2. | D, A |
+| `claims_not_substantiated` | As above, labelled `not_substantiated`. | D, A |
+| `claims_false` | As above, labelled `false`. | D, A |
+| `claims_missing` | As above, labelled `missing`. | D, A |
+| `claims_declined` | As above, labelled `declined`. | D, A |
+| `claims_fact_changed` | Entries labelled `fact_changed`. A plain count, outside the denominator. | D, A |
+| `unregistered_unsupported` | Unregistered claims without a supporting source (section 3.4). A plain count. | D, A |
+| `reference_named` | For each reference project: runs that named it. | D |
+
+Rules:
+
+- No metric pools cells. No metric pools Arm D with Arm A.
+- A before-and-after pair is shown only for `comparable` cells
+  (`PROTOCOL.md`, section 8.3). `PROTOCOL.md` section 11, rule 5, says when a
+  pair may be called an improvement.
+- No significance test is implied. With the planned sample, the counts
+  describe what was seen and nothing more.
