@@ -28,21 +28,27 @@
 
 use std::collections::BTreeSet;
 
-use exo_core::types::{Did, Hash256, Signature, Timestamp, TrustReceipt};
+#[cfg(feature = "economy")]
+use exo_core::types::Timestamp;
+use exo_core::types::{Did, Hash256, Signature, TrustReceipt};
 use exo_dag::{
     consensus::{CommitCertificate, Vote},
     dag::DagNode,
     error::{DagError, Result as DagResult},
 };
+#[cfg(feature = "economy")]
 use exo_economy::{EconomyObjectKind, EconomyRecordAnchor};
+#[cfg(feature = "economy")]
 use serde::de::DeserializeOwned;
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 
+#[cfg(feature = "economy")]
+use super::decode_cbor;
 use super::{
-    PostgresDagNodeStore, PostgresFinalityHandle, SqliteDagStore, decode_cbor, decode_did,
-    decode_hash_bytes, decode_signature_bytes, encode_cbor, governance_payload_meta_key,
-    sqlite_i64_to_u64, sqlite_u64_to_i64, store_err, validate_commit_certificate,
-    validate_ed25519_signature, validate_signature, validate_vote,
+    PostgresDagNodeStore, PostgresFinalityHandle, SqliteDagStore, decode_did, decode_hash_bytes,
+    decode_signature_bytes, encode_cbor, governance_payload_meta_key, sqlite_i64_to_u64,
+    sqlite_u64_to_i64, store_err, validate_commit_certificate, validate_ed25519_signature,
+    validate_signature, validate_vote,
 };
 
 fn row_type_decode_error(
@@ -821,7 +827,12 @@ impl PostgresDagNodeStore {
         tx.commit().await.map_err(store_err)?;
         Ok(())
     }
+}
 
+/// Economy object and anchor persistence on the DAG DB Postgres backend
+/// (#902). Compiled only with the node `economy` feature.
+#[cfg(feature = "economy")]
+impl PostgresDagNodeStore {
     pub(super) async fn latest_economy_anchor_hash_sync_async(&self) -> DagResult<Hash256> {
         let mut tx = self.begin().await?;
         let value: Option<Vec<u8>> = sqlx::query_scalar(
@@ -998,7 +1009,9 @@ impl PostgresDagNodeStore {
             .map(|bytes| decode_cbor(&bytes, "dagdb_node_economy_anchors.cbor_data"))
             .transpose()
     }
+}
 
+impl PostgresDagNodeStore {
     pub(super) async fn committed_height_for_on_transaction(
         &self,
         tx: &mut Transaction<'_, Postgres>,

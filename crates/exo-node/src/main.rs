@@ -45,6 +45,7 @@ mod cli;
 mod config;
 mod crosschecked_anchor_authority_admin_cli;
 mod dashboard;
+#[cfg(feature = "economy")]
 mod economy;
 mod exoforge;
 mod holons;
@@ -409,6 +410,45 @@ impl BackgroundTasks {
     async fn shutdown(&mut self) {
         self.tasks.shutdown().await;
     }
+}
+
+/// Build the economy/settlement API router (`/api/v1/economy/*`) backed by
+/// the node's durable store and identity-signed zero-priced settlement.
+#[cfg(feature = "economy")]
+fn economy_router_if_enabled(
+    data_dir: &Path,
+    shared_store: &Arc<Mutex<store::SqliteDagStore>>,
+) -> anyhow::Result<axum::Router> {
+    let economy_settlement_signer: economy::SettlementSigner = {
+        let identity = identity::load_or_create(data_dir)?;
+        Arc::new(move |payload: &[u8]| identity.sign(payload))
+    };
+    let economy_state = Arc::new(economy::EconomyApiState::with_durable_store(
+        economy_settlement_signer,
+        Arc::clone(shared_store),
+    ));
+    let economy_router = economy::economy_router(Arc::clone(&economy_state));
+    tracing::info!(
+        "Economy router ready — /api/v1/economy/* with durable HonorGood mission economics anchors (zero-priced launch policy active)"
+    );
+    Ok(economy_router)
+}
+
+/// Slim trust-fabric build (#902): the economy/settlement layer is not
+/// compiled in. No `/api/v1/economy/*` route is registered — there is no stub
+/// handler and no fallback that fabricates quotes, settlements, or receipts —
+/// so those paths fall through to the router's ordinary 404 once past the
+/// bearer-auth layer. The surface reduction is logged at startup so operators
+/// can see which selection the binary was built with.
+#[cfg(not(feature = "economy"))]
+fn economy_router_if_enabled(
+    _data_dir: &Path,
+    _shared_store: &Arc<Mutex<store::SqliteDagStore>>,
+) -> anyhow::Result<axum::Router> {
+    tracing::info!(
+        "Economy layer not compiled in (slim trust-fabric build: `economy` feature disabled) — /api/v1/economy/* is not served"
+    );
+    Ok(axum::Router::new())
 }
 
 fn count_metric_value(count: usize) -> u64 {
@@ -1380,20 +1420,10 @@ async fn start_node(
         "AVC router ready — /api/v1/avc/{{issue,validate,receipts,receipts/emit,llm-usage/receipts/emit,protocol,delegate,revoke,:id}}, /api/v1/agents/:did/avcs"
     );
 
-    // Build the economy API router (zero-priced launch settlement).
-    let economy_settlement_signer: economy::SettlementSigner = {
-        let identity = identity::load_or_create(data_dir)?;
-        Arc::new(move |payload: &[u8]| identity.sign(payload))
-    };
-    let economy_state = Arc::new(economy::EconomyApiState::with_durable_store(
-        economy_settlement_signer,
-        Arc::clone(&shared_store),
-    ));
-    let economy_router = economy::economy_router(Arc::clone(&economy_state));
-    tracing::info!(
-        "Economy router ready — /api/v1/economy/* with durable HonorGood mission economics anchors (zero-priced launch policy active)"
-    );
-
+    // Build the economy API router (zero-priced launch settlement). Slim
+    // trust-fabric builds (`--no-default-features --features trust-fabric`)
+    // compile this out entirely; see `economy_router_if_enabled`.
+    let economy_router = economy_router_if_enabled(data_dir, &shared_store)?;
     // Build 0dentity routers.
     let zd_onboarding_state =
         zerodentity::onboarding::OnboardingState::new(std::sync::Arc::clone(&zerodentity_store));

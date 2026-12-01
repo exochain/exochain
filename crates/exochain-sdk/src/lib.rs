@@ -175,6 +175,7 @@ pub mod avc;
 pub mod consent;
 pub mod crypto;
 pub mod dagdb;
+#[cfg(feature = "economy")]
 pub mod economy;
 pub mod error;
 pub mod governance;
