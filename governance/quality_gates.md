@@ -24,10 +24,10 @@ Coverage target: **90%** per CR-001 Section 8.8.
 
 ## Pull Request Gates (20 Numbered Gates + Aggregator — Must Pass to Merge)
 
-1. **Build**: `cargo build --workspace --release` succeeds.
-2. **Test**: `cargo test --workspace` and `cargo test --workspace --release` pass.
+1. **Build**: `cargo build --workspace --release` succeeds; `tools/test_node_feature_selections.sh graph` proves the slim trust-fabric `exochain-node` selection (`--no-default-features --features trust-fabric`) reaches no `exochain-economy` on any path while the default keeps it; and the slim node builds in release.
+2. **Test**: `cargo test --workspace` and `cargo test --workspace --release` pass, and `cargo test -p exochain-node --no-default-features --features trust-fabric` passes for the slim node selection.
 3. **Coverage**: `cargo tarpaulin` reports **>= 90% line coverage** for the configured workspace scope.
-4. **Clippy**: `cargo clippy --workspace --all-targets -- -D warnings` passes.
+4. **Clippy**: `cargo clippy --workspace --all-targets -- -D warnings` passes, and the same lint level passes for the slim `exochain-node` selection.
 5. **Format**: `cargo +nightly fmt --all -- --check` passes.
 6. **Audit**: `cargo audit` passes.
 7. **Deny**: `cargo deny check` passes.
@@ -36,7 +36,7 @@ Coverage target: **90%** per CR-001 Section 8.8.
 10. **SBOM Dry-Run**: CycloneDX generation path is validated.
 11. **Unused Dependencies**: `cargo machete` passes.
 12. **Gateway Integration**: gateway route tests pass when relevant.
-13. **DB Integration**: production-db integration tests and migrations pass.
+13. **DB Integration**: production-db integration tests and migrations pass, and both `exochain-node` selections start against Postgres and pass the startup/API smoke in `tools/test_node_feature_selections.sh smoke` (economy served by default; absent with an empty 404 in the slim build).
 14. **Consensus Integration**: multi-node consensus test passes.
 15. **State Sync & Join**: state sync/join test passes.
 16. **Cross-Platform Build**: Linux x86_64, Linux aarch64, and macOS aarch64 build targets pass.

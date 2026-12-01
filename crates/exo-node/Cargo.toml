@@ -51,7 +51,10 @@ exo-legal = { package = "exochain-legal", path = "../exo-legal", version = "=0.4
 exo-avc = { package = "exochain-avc", path = "../exo-avc", version = "=0.4.0" }
 exo-verify = { package = "exochain-verify", path = "../exo-verify", version = "=0.4.0" }
 exo-authority = { package = "exochain-authority", path = "../exo-authority", version = "=0.4.0" }
-exo-economy = { package = "exochain-economy", path = "../exo-economy", version = "=0.4.0" }
+# Economy/settlement layer (`/api/v1/economy/*`, durable economy object
+# anchors). Optional and enabled by the default-on `economy` feature; slim
+# trust-fabric builds leave it out entirely (see `[features]`).
+exo-economy = { package = "exochain-economy", path = "../exo-economy", version = "=0.4.0", optional = true }
 exo-root = { package = "exochain-root", path = "../exo-root", version = "=0.4.0" }
 exo-pdp = { package = "exochain-pdp", path = "../exo-pdp", version = "=0.4.0" }
 exo-proofs = { package = "exochain-proofs", path = "../exo-proofs", version = "=0.4.0" }
@@ -61,7 +64,11 @@ exo-proofs = { package = "exochain-proofs", path = "../exo-proofs", version = "=
 # gateway path when runtime config is present. Missing runtime config still
 # fails closed; it never falls back to fabricated packet/writeback/import/export
 # results.
-exochain-sdk = { package = "exochain-sdk", path = "../exochain-sdk", version = "=0.4.0", optional = true }
+# SDK default features are disabled so the proxy path does not drag in the
+# SDK's `economy` module; the node's own `economy` feature re-enables
+# `exochain-sdk/economy`, so the default build compiles the same SDK module set
+# as before (the enabled feature is named `economy` rather than `default`).
+exochain-sdk = { package = "exochain-sdk", path = "../exochain-sdk", version = "=0.4.0", optional = true, default-features = false }
 
 # CLI
 clap = { version = "4", features = ["derive"] }
@@ -177,10 +184,36 @@ ignored = [
 ]
 
 [features]
-# Default node builds compile the gateway production DB-backed DAG DB path and
-# the MCP gateway proxy transport. Explicit `--no-default-features` node builds
-# keep both paths out for minimal test/dev compatibility only.
-default = ["exo-gateway/default", "dagdb-gateway-proxy"]
+# Default node builds compile the gateway production DB-backed DAG DB path, the
+# MCP gateway proxy transport, and the economy/settlement layer. This is the
+# same surface the node shipped before `trust-fabric` and `economy` were split
+# out as named features (#902).
+#
+# Slim trust-fabric node (no economy/settlement APIs), production selection:
+#
+#     cargo build --release --locked -p exochain-node --bin exochain \
+#         --no-default-features --features trust-fabric
+#
+# Explicit `--no-default-features` with no features keeps the gateway
+# production DB path, the proxy transport, and economy all out, for minimal
+# test/dev compatibility only.
+default = ["trust-fabric", "economy"]
+
+# Everything the default node ships except the economy/settlement layer: the
+# gateway production DB-backed DAG DB path plus the MCP DAG DB gateway proxy.
+trust-fabric = ["exo-gateway/default", "dagdb-gateway-proxy"]
+
+# #902: economy/settlement layer. Compiles `exo-economy`, the node `economy`
+# module and its `/api/v1/economy/*` router, the SQLite/Postgres economy object
+# and anchor persistence methods, and (when the proxy is enabled) the SDK
+# `economy` module. Without this feature those routes are not registered at
+# all, so requests to `/api/v1/economy/*` get the router's normal empty 404
+# once past the unchanged bearer-auth layer (which still answers 401 to
+# unauthenticated reads of non-public economy paths) — there is no stub
+# handler and no fallback that fabricates economy results. The
+# storage schema (economy tables) is still created so a data directory can be
+# moved between default and slim builds without loss.
+economy = ["dep:exo-economy", "exochain-sdk?/economy"]
 
 # GAP-012 P1-C: DAG DB MCP gateway proxy. When runtime config is absent, the
 # `dagdb_*` MCP tools still register but fail closed with a structured

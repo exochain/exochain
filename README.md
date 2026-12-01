@@ -39,8 +39,8 @@ EXOCHAIN is a verifiable, privacy-preserving substrate enabling secure identity 
 |--------|-------|--------|
 | Rust crates | 33 | `cargo metadata --no-deps --format-version 1` |
 | Rust source files | 518 | `git ls-files 'crates/**/*.rs'` |
-| Workspace tests (Linux) | 6,790 listed | Measured with `cargo test --workspace -- --list` on this head |
-| Workspace tests (macOS) | 6,794 listed | Linux inventory plus four `target_os = "macos"` tests in `crates/exo-node/src/private_file.rs` |
+| Workspace tests (Linux) | 6,791 listed | Measured with `cargo test --workspace -- --list` on this head |
+| Workspace tests (macOS) | 6,795 listed | Linux inventory plus four `target_os = "macos"` tests in `crates/exo-node/src/private_file.rs` |
 | CI quality gates | 24 | `.github/workflows/ci.yml` numbered gates; required aggregator is separate |
 | Last verified published release | `v0.2.7` (observed `2026-10-09T00:42:24Z`; packages listed in snapshot) | [Publication snapshot](governance/releases/published-release-snapshot.json) |
 | License | Apache-2.0 for EXOCHAIN core primitives; commercial terms for Decision Forum, LegalDyne, CyberMedica, LiveSafe, and CrossChecked products | `governance/commercial-product-licensing.json`; product license files where present |
@@ -117,9 +117,10 @@ HonorGood and Apex Velocity Catalyst Mission Economics now live in
 `exo-economy` as core provenance and settlement primitives: Missions,
 Contribution Receipts, Legacy Receipts, Value Contribution Nodes,
 Offers, Acceptances, Bailment Wrappers, Rulesets, and Mission
-Settlements. `exo-node` records these objects through `/api/v1/economy/*`
-with durable canonical-CBOR storage and `EconomyRecordAnchor` hash links.
-The Rust SDK, TypeScript SDK, and WASM bridge expose stable core economy
+Settlements. In the default node selection, `exo-node` records these objects
+through `/api/v1/economy/*` with durable canonical-CBOR storage and
+`EconomyRecordAnchor` hash links; the slim `trust-fabric` selection omits the
+economy layer (see `docs/guides/production-deployment.md`). The Rust SDK, TypeScript SDK, and WASM bridge expose stable core economy
 types/routes/anchor helpers. CommandBase is the cockpit adapter; ExoForge
 is the factory adapter; EXOCHAIN core remains the settlement authority.
 Canonical docs are under
