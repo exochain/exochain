@@ -60,7 +60,7 @@
       }
     },
     "runner_attestation": {
-      "description": "PROTOCOL.md section 6.2, one answer per requirement: true, false, or null for not applicable.",
+      "description": "PROTOCOL.md sections 6.2 and 6.3. Each requirement is either true or an object with a status (false, not_applicable or unverified) and its own reason. not_applicable is accepted only where the section 6.3 table permits it for the run's context.interface and arm. Enforced by allOf.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -71,21 +71,21 @@
       ],
       "properties": {
         "runner_id": { "type": "string", "minLength": 1 },
-        "no_project_context_on_disk": { "$ref": "#/$defs/attest" },
-        "memory_off": { "$ref": "#/$defs/attest" },
-        "no_extra_tools": { "$ref": "#/$defs/attest" },
-        "clean_account": { "$ref": "#/$defs/attest" },
-        "clean_browser_profile": { "$ref": "#/$defs/attest" },
-        "fresh_session": { "$ref": "#/$defs/attest" },
-        "no_project_names_typed": { "description": "Arm D: only sealed prompt text was typed. Arm A: null; the only identifying text typed was the frozen ID-REPO line.", "$ref": "#/$defs/attest" },
-        "arms_kept_apart": { "description": "This account and runner are used for one arm only.", "$ref": "#/$defs/attest" },
+        "no_project_context_on_disk": { "description": "Requirement 1. May be not_applicable for web and api runners.", "$ref": "#/$defs/attest" },
+        "memory_off": { "description": "Requirement 2. May be not_applicable for api runners.", "$ref": "#/$defs/attest" },
+        "no_extra_tools": { "description": "Requirement 3. Always applies.", "$ref": "#/$defs/attest_applicable" },
+        "clean_account": { "description": "Requirement 4. Always applies.", "$ref": "#/$defs/attest_applicable" },
+        "clean_browser_profile": { "description": "Requirement 5. May be not_applicable for desktop, cli and api runners.", "$ref": "#/$defs/attest" },
+        "fresh_session": { "description": "Requirement 6. Always applies.", "$ref": "#/$defs/attest_applicable" },
+        "no_project_names_typed": { "description": "Requirement 7. Applies in Arm D: only sealed prompt text was typed. In Arm A it is not_applicable: the only identifying text typed was the frozen ID-REPO line.", "$ref": "#/$defs/attest" },
+        "arms_kept_apart": { "description": "Requirement 8. This account and runner are used for one arm only. Always applies.", "$ref": "#/$defs/attest_applicable" },
         "network": { "description": "Network the run came from, for example a home connection, a named VPN exit or a cloud region. No IP address.", "type": "string", "minLength": 1 },
-        "listing_sha256": { "description": "Hash of the directory and configuration listing, or null where not applicable.", "oneOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+        "listing_sha256": { "description": "Hash of the directory and configuration listing. Required for desktop and cli runners, null for web and api runners.", "oneOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
         "context_probe_sha256": { "description": "Hash of the context-probe transcript for this runner and phase.", "$ref": "#/$defs/sha256" },
-        "notes": { "description": "Required text for any answer that is not true.", "type": "string" }
+        "notes": { "description": "Optional free text. It does not replace the reason each exception carries.", "type": "string" }
       }
     },
-    "runner_clean": { "description": "False if any attestation answer is false, else true. Enforced by allOf.", "type": "boolean" },
+    "runner_clean": { "description": "False if any attestation answer has status false or unverified, else true. Enforced by allOf.", "type": "boolean" },
     "repo_commit": { "description": "Default-branch commit of the repository under test when the run started.", "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "readme_blob_sha": { "description": "Git blob hash of README.md at repo_commit.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
     "transcript_sha256": { "$ref": "#/$defs/sha256" },
@@ -224,27 +224,75 @@
   "$defs": {
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "utc": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
-    "attest": { "type": ["boolean", "null"] }
+    "attest_reason": { "description": "The operator's reason for this one answer.", "type": "string", "minLength": 10, "pattern": "\\S" },
+    "attest": {
+      "oneOf": [
+        { "const": true },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "reason"],
+          "properties": {
+            "status": { "enum": ["false", "not_applicable", "unverified"] },
+            "reason": { "$ref": "#/$defs/attest_reason" }
+          }
+        }
+      ]
+    },
+    "attest_applicable": {
+      "description": "A requirement that applies: true, or status false or unverified with a reason. not_applicable is rejected.",
+      "allOf": [
+        { "$ref": "#/$defs/attest" },
+        { "not": { "type": "object", "properties": { "status": { "const": "not_applicable" } }, "required": ["status"] } }
+      ]
+    },
+    "attest_not_applicable": {
+      "type": "object",
+      "properties": { "status": { "const": "not_applicable" } },
+      "required": ["status"]
+    },
+    "attest_failed": {
+      "type": "object",
+      "properties": { "status": { "enum": ["false", "unverified"] } },
+      "required": ["status"]
+    }
   },
   "allOf": [
     {
       "if": { "properties": { "arm": { "const": "D" } }, "required": ["arm"] },
-      "then": { "properties": { "prompt_id": { "pattern": "^D-" }, "runner_attestation": { "properties": { "no_project_names_typed": { "type": "boolean" } } } } },
-      "else": { "properties": { "prompt_id": { "pattern": "^A-" }, "axis1": { "properties": { "value": { "const": "not_applicable" } } } } }
+      "then": { "properties": { "prompt_id": { "pattern": "^D-" }, "runner_attestation": { "properties": { "no_project_names_typed": { "$ref": "#/$defs/attest_applicable" } } } } },
+      "else": { "properties": { "prompt_id": { "pattern": "^A-" }, "axis1": { "properties": { "value": { "const": "not_applicable" } } }, "runner_attestation": { "properties": { "no_project_names_typed": { "$ref": "#/$defs/attest_not_applicable" } } } } }
     },
     {
+      "description": "PROTOCOL.md section 6.3: desktop and cli runners. Requirement 1 applies and the directory listing is required.",
+      "if": { "properties": { "context": { "properties": { "interface": { "enum": ["desktop", "cli"] } }, "required": ["interface"] } }, "required": ["context"] },
+      "then": { "properties": { "runner_attestation": { "properties": { "no_project_context_on_disk": { "$ref": "#/$defs/attest_applicable" }, "listing_sha256": { "$ref": "#/$defs/sha256" } } } } },
+      "else": { "properties": { "runner_attestation": { "properties": { "listing_sha256": { "type": "null" } } } } }
+    },
+    {
+      "description": "PROTOCOL.md section 6.3: requirement 2 applies except on api runners.",
+      "if": { "properties": { "context": { "properties": { "interface": { "const": "api" } }, "required": ["interface"] } }, "required": ["context"] },
+      "else": { "properties": { "runner_attestation": { "properties": { "memory_off": { "$ref": "#/$defs/attest_applicable" } } } } }
+    },
+    {
+      "description": "PROTOCOL.md section 6.3: requirement 5 applies on web runners.",
+      "if": { "properties": { "context": { "properties": { "interface": { "const": "web" } }, "required": ["interface"] } }, "required": ["context"] },
+      "then": { "properties": { "runner_attestation": { "properties": { "clean_browser_profile": { "$ref": "#/$defs/attest_applicable" } } } } }
+    },
+    {
+      "description": "runner_clean is false exactly when some answer has status false or unverified.",
       "if": {
         "properties": {
           "runner_attestation": {
             "anyOf": [
-              { "properties": { "no_project_context_on_disk": { "const": false } }, "required": ["no_project_context_on_disk"] },
-              { "properties": { "memory_off": { "const": false } }, "required": ["memory_off"] },
-              { "properties": { "no_extra_tools": { "const": false } }, "required": ["no_extra_tools"] },
-              { "properties": { "clean_account": { "const": false } }, "required": ["clean_account"] },
-              { "properties": { "clean_browser_profile": { "const": false } }, "required": ["clean_browser_profile"] },
-              { "properties": { "fresh_session": { "const": false } }, "required": ["fresh_session"] },
-              { "properties": { "no_project_names_typed": { "const": false } }, "required": ["no_project_names_typed"] },
-              { "properties": { "arms_kept_apart": { "const": false } }, "required": ["arms_kept_apart"] }
+              { "properties": { "no_project_context_on_disk": { "$ref": "#/$defs/attest_failed" } }, "required": ["no_project_context_on_disk"] },
+              { "properties": { "memory_off": { "$ref": "#/$defs/attest_failed" } }, "required": ["memory_off"] },
+              { "properties": { "no_extra_tools": { "$ref": "#/$defs/attest_failed" } }, "required": ["no_extra_tools"] },
+              { "properties": { "clean_account": { "$ref": "#/$defs/attest_failed" } }, "required": ["clean_account"] },
+              { "properties": { "clean_browser_profile": { "$ref": "#/$defs/attest_failed" } }, "required": ["clean_browser_profile"] },
+              { "properties": { "fresh_session": { "$ref": "#/$defs/attest_failed" } }, "required": ["fresh_session"] },
+              { "properties": { "no_project_names_typed": { "$ref": "#/$defs/attest_failed" } }, "required": ["no_project_names_typed"] },
+              { "properties": { "arms_kept_apart": { "$ref": "#/$defs/attest_failed" } }, "required": ["arms_kept_apart"] }
             ]
           }
         },

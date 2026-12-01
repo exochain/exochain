@@ -50,6 +50,7 @@ Out of scope (issue #907, "Objective"):
 | `docs/quality/blind-discovery/PROTOCOL.md` | Method, controls, comparability, review. Public. | EXOCHAIN core (documentation) |
 | `docs/quality/blind-discovery/RUBRIC.md` | Prompt rules, scoring scales, pre-registration slots. Public. | EXOCHAIN core (documentation) |
 | `docs/quality/blind-discovery/run-record.schema.json` | Evidence schema for one run. Public. | EXOCHAIN core (documentation) |
+| `docs/quality/blind-discovery/fixtures/*.json` | Two synthetic run records that check the attestation rule (section 6.3). No real run data. Public. | EXOCHAIN core (documentation) |
 | Sealed instrument (not in the repository until reveal, section 5) | Exact prompts, expected sources, readiness facts. | EXOCHAIN core (documentation) once revealed |
 | Agent transcripts, screenshots, search result pages | Raw run output. | Imported evidence |
 
@@ -347,10 +348,36 @@ held a checkout of this repository.
 ### 6.3 Attestation
 
 The operator fills the `runner_attestation` object in each run record
-(`run-record.schema.json`). It records each requirement above as `true`,
-`false` or not applicable, with a note for anything not `true`. It also
-records which network the run came from (for example a home connection, a
-named VPN exit or a cloud region), without an IP address.
+(`run-record.schema.json`). It also records which network the run came from
+(for example a home connection, a named VPN exit or a cloud region), without
+an IP address.
+
+Each requirement above is answered in one of four ways:
+
+| Answer | Meaning | Reason required |
+|---|---|---|
+| `true` | The operator checked it and it holds. | no |
+| `false` | The operator checked it and it does not hold. | yes |
+| `not_applicable` | The requirement has no meaning for this runner type or arm, and the table below permits the exception. | yes |
+| `unverified` | The requirement applies, but the operator could not check it. | yes |
+
+`not_applicable` is permitted only where this table says so. The runner type
+is the run's `context.interface`.
+
+| Requirement | `web` | `desktop` or `cli` | `api` |
+|---|---|---|---|
+| 1. No project context on disk | may be `not_applicable` | applies | may be `not_applicable` |
+| 2. No memory | applies | applies | may be `not_applicable` |
+| 3. No extra tools | applies | applies | applies |
+| 4. Clean account | applies | applies | applies |
+| 5. Clean browser | applies | may be `not_applicable` | may be `not_applicable` |
+| 6. Fresh session | applies | applies | applies |
+| 7. No project names typed | applies in Arm D; `not_applicable` in Arm A | same | same |
+| 8. Arms kept apart | applies | applies | applies |
+
+A requirement that applies may not be answered `not_applicable`. Each
+`false`, `not_applicable` or `unverified` answer carries its own reason,
+written by the operator in the run record. A shared note does not count.
 
 Two supporting checks are saved once per runner environment, per phase:
 
@@ -366,9 +393,25 @@ The probe is the agent's own report. It supports the attestation; it does not
 prove it. Runner cleanliness is an operator attestation, checked by the
 reviewer on a sample (section 9), not a cryptographic guarantee.
 
-A run whose attestation has any `false` value is recorded as
-`runner_clean: false`. It is kept and reported, and it does not count toward
-any metric.
+A run whose attestation has any `false` or `unverified` answer is recorded
+as `runner_clean: false` and `valid: false`. It is kept and reported, and it
+does not count toward any metric, including the clean-run counts. The report
+gives the number of runs excluded for an `unverified` answer separately from
+those excluded for a `false` one.
+
+The two files in `fixtures/` make the rule checkable against the schema.
+`attestation-exception-allowed.json` is a web run with one permitted
+exception, and it validates. `attestation-unverified-control.json` claims a clean runner
+while one applicable control is `unverified`, and the schema rejects it.
+The same record with `runner_clean` and `valid` set to `false` validates. Any
+Draft 2020-12 validator can check this, for example with the Python
+`jsonschema` package, run from this folder:
+
+```text
+python -I -c "import json,jsonschema as j;s=json.load(open('run-record.schema.json'));[print(f,not list(j.Draft202012Validator(s).iter_errors(json.load(open('fixtures/'+f))))) for f in ('attestation-exception-allowed.json','attestation-unverified-control.json')]"
+```
+
+It prints `True` for the first file and `False` for the second.
 
 ## 7. What each run records
 
