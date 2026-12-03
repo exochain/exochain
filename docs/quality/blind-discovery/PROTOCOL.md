@@ -50,7 +50,7 @@ Out of scope (issue #907, "Objective"):
 | `docs/quality/blind-discovery/PROTOCOL.md` | Method, controls, comparability, review. Public. | EXOCHAIN core (documentation) |
 | `docs/quality/blind-discovery/RUBRIC.md` | Prompt rules, scoring scales, pre-registration slots. Public. | EXOCHAIN core (documentation) |
 | `docs/quality/blind-discovery/run-record.schema.json` | Evidence schema for one run. Public. | EXOCHAIN core (documentation) |
-| `docs/quality/blind-discovery/fixtures/*.json` | Two synthetic run records that check the attestation rule (section 6.3). No real run data. Public. | EXOCHAIN core (documentation) |
+| `docs/quality/blind-discovery/fixtures/*.json` | Three synthetic run records that check the attestation rule (section 6.3) and the Arm D Axis 1 rule (RUBRIC.md section 3.1). No real run data. Public. | EXOCHAIN core (documentation) |
 | Sealed instrument (not in the repository until reveal, section 5) | Exact prompts, expected sources, readiness facts. | EXOCHAIN core (documentation) once revealed |
 | Agent transcripts, screenshots, search result pages | Raw run output. | Imported evidence |
 
@@ -399,19 +399,21 @@ does not count toward any metric, including the clean-run counts. The report
 gives the number of runs excluded for an `unverified` answer separately from
 those excluded for a `false` one.
 
-The two files in `fixtures/` make the rule checkable against the schema.
+The files in `fixtures/` make the rules checkable against the schema.
 `attestation-exception-allowed.json` is a web run with one permitted
 exception, and it validates. `attestation-unverified-control.json` claims a clean runner
 while one applicable control is `unverified`, and the schema rejects it.
-The same record with `runner_clean` and `valid` set to `false` validates. Any
-Draft 2020-12 validator can check this, for example with the Python
-`jsonschema` package, run from this folder:
+The same record with `runner_clean` and `valid` set to `false` validates.
+`arm-d-axis1-not-applicable.json` is an Arm D run with Axis 1 recorded as
+`not_applicable`, and the schema rejects it: that value is for Arm A only
+(RUBRIC.md section 3.1). Any Draft 2020-12 validator can check this, for
+example with the Python `jsonschema` package, run from this folder:
 
 ```text
-python -I -c "import json,jsonschema as j;s=json.load(open('run-record.schema.json'));[print(f,not list(j.Draft202012Validator(s).iter_errors(json.load(open('fixtures/'+f))))) for f in ('attestation-exception-allowed.json','attestation-unverified-control.json')]"
+python -I -c "import json,jsonschema as j;s=json.load(open('run-record.schema.json'));[print(f,not list(j.Draft202012Validator(s).iter_errors(json.load(open('fixtures/'+f))))) for f in ('attestation-exception-allowed.json','attestation-unverified-control.json','arm-d-axis1-not-applicable.json')]"
 ```
 
-It prints `True` for the first file and `False` for the second.
+It prints `True` for the first file and `False` for the other two.
 
 ## 7. What each run records
 

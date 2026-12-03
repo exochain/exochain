@@ -260,7 +260,7 @@
   "allOf": [
     {
       "if": { "properties": { "arm": { "const": "D" } }, "required": ["arm"] },
-      "then": { "properties": { "prompt_id": { "pattern": "^D-" }, "runner_attestation": { "properties": { "no_project_names_typed": { "$ref": "#/$defs/attest_applicable" } } } } },
+      "then": { "properties": { "prompt_id": { "pattern": "^D-" }, "axis1": { "properties": { "value": { "enum": ["not_found", "named_no_source", "named_third_party_source", "found_cited"] } } }, "run_label": { "pattern": "^(not_found|named_no_source|named_third_party_source|found_cited) / " }, "runner_attestation": { "properties": { "no_project_names_typed": { "$ref": "#/$defs/attest_applicable" } } } } },
       "else": { "properties": { "prompt_id": { "pattern": "^A-" }, "axis1": { "properties": { "value": { "const": "not_applicable" } } }, "runner_attestation": { "properties": { "no_project_names_typed": { "$ref": "#/$defs/attest_not_applicable" } } } } }
     },
     {
