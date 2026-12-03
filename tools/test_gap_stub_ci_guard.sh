@@ -21,6 +21,18 @@ scan_gap_stubs() {
     "$@" 2>/dev/null || true
 }
 
+# scan_gap_stubs discards grep's errors, so a scan root that is missing is
+# skipped without a word. Check that every expected root exists before scanning.
+# To drop a root, remove it from gap_stub_scan_roots on purpose.
+gap_stub_scan_roots=(crates packages web/src)
+
+require_scan_roots() {
+  local root
+  for root in "$@"; do
+    [ -e "$root" ] || fail "expected scan root is missing: $root"
+  done
+}
+
 grep -F "bash tools/test_gap_stub_ci_guard.sh" "$workflow" >/dev/null \
   || fail "CI must run tools/test_gap_stub_ci_guard.sh"
 
@@ -43,7 +55,14 @@ for expected in "StubFixture.tsx" "lib.rs" "index.js"; do
   fi
 done
 
-matches="$(scan_gap_stubs crates packages web/src)"
+if (require_scan_roots "$tmp_dir/crates" "$tmp_dir/missing-root") 2>/dev/null; then
+  fail "scan root check did not reject a missing root"
+fi
+(require_scan_roots "$tmp_dir/crates" "$tmp_dir/packages" "$tmp_dir/web/src") \
+  || fail "scan root check rejected roots that exist"
+
+require_scan_roots "${gap_stub_scan_roots[@]}"
+matches="$(scan_gap_stubs "${gap_stub_scan_roots[@]}")"
 if [ -n "$matches" ]; then
   echo "::error::GAP stubs remain in code:"
   echo "$matches"

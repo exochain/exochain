@@ -30,8 +30,15 @@ shopt -s nullglob
 # refs/heads/master resolved to this commit on 2026-09-04.
 readonly rust_toolchain_action_sha="d1031067263f94b142dd6c0ce24c5eb9d02d52a0"
 
+# With nullglob on, a workflow directory with no files makes every loop below
+# run zero times and pass. The ci.yml contract further down also runs only when
+# ci.yml is among the files. Require both before checking anything.
+workflows=(.github/workflows/*.yml .github/workflows/*.yaml)
+((${#workflows[@]} > 0)) || fail "no workflow files found under .github/workflows"
+[[ -f .github/workflows/ci.yml ]] || fail "expected workflow is missing: .github/workflows/ci.yml"
+
 violations=()
-for workflow in .github/workflows/*.yml .github/workflows/*.yaml; do
+for workflow in "${workflows[@]}"; do
   while IFS= read -r match; do
     line_no=${match%%:*}
     uses_ref=${match#*:}
