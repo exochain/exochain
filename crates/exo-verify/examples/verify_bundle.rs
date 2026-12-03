@@ -33,6 +33,10 @@ use exo_verify::{
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--version"] {
+        println!("verify_bundle {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let [bundle_path, trust_path] = args.as_slice() else {
         eprintln!("usage: verify_bundle <receipt-bundle.json> <trust-inputs.json>");
         return ExitCode::from(2);
@@ -66,19 +70,50 @@ fn main() -> ExitCode {
     match verify_receipt_bundle(&bundle, &trust) {
         Ok(verified) => {
             println!("receipt {}", verified.receipt_id);
+            println!("  chain ID {}", verified.chain_id);
             println!(
                 "  1. signatures       OK  validator {} and subject {} signed the stored bytes",
                 verified.validator_did, verified.subject_did
             );
             println!(
-                "  2. inclusion        OK  position {} of {} under a signed tree head",
-                verified.leaf_index, verified.tree_size
+                "     decision {:?}, reason codes {:?}",
+                verified.decision, verified.reason_codes
+            );
+            println!(
+                "     Verification authenticates the validator-signed outcome and does not itself re-evaluate policy."
+            );
+            println!(
+                "  2. inclusion        OK  {} (zero-based position {} of {})",
+                verified.inclusion, verified.leaf_index, verified.tree_size
             );
             println!("  3. signer identity  OK  both keys resolve in the key bundle");
+            let evidence_time = verified.action_evidence_existed_by;
+            let subject_time = verified.subject_declared_time;
+            let evidence_time_label = if verified.tsa_accuracy.is_some() {
+                "RFC 3161 upper bound"
+            } else {
+                "rounded TSA nominal time; accuracy unspecified"
+            };
             println!(
-                "  4. trusted time     OK  RFC 3161 time {} ms (subject signed at {} ms)",
-                verified.trusted_time.physical_ms, verified.subject_signed_at.physical_ms
+                "  4. trusted time     OK  action evidence existed by {} ms ({evidence_time_label})",
+                evidence_time.physical_ms
             );
+            println!("     TSA nominal genTime {}", verified.tsa_gen_time);
+            if let Some(accuracy) = verified.tsa_accuracy {
+                println!(
+                    "     TSA declared accuracy {} s, {} ms, {} µs",
+                    accuracy.seconds, accuracy.millis, accuracy.micros
+                );
+            } else {
+                println!(
+                    "     A quantitative accuracy guarantee requires the token's accuracy field or independently trusted TSA policy evidence."
+                );
+            }
+            println!(
+                "     subject-declared time {} ms (logical {})",
+                subject_time.physical_ms, subject_time.logical
+            );
+            println!("     The token establishes no decision or tree-head signing time.");
             println!(
                 "  human approval present: {} (signature not verified offline; see #911)",
                 verified.human_approval_present_unverified

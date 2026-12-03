@@ -129,6 +129,26 @@ and
 Here `exo-avc` remains Autonomous Volition Credential; Apex Velocity
 Catalyst is named explicitly.
 
+### Offline receipt verification
+
+Export a v2 bundle from the node's receipt proof endpoint and run
+`cargo run --locked --offline -p exochain-verify --example verify_bundle -- receipt-bundle.json trust.json`.
+Use an independently obtained validator and agent key bundle, TSA signer or
+issuing-CA SPKI pin, expected chain ID and optional signed checkpoint. The
+validator signature authenticates the stored decision and reasons. The
+subject signature authenticates the submitted action. The proof establishes
+historical inclusion under the presented head, or inclusion under a matching
+caller-pinned head. The CLI reports **action evidence existed by** from the
+RFC 3161 token and **subject-declared time** from the signed action. With
+declared accuracy, the evidence time is an upper bound. Otherwise the CLI
+labels it **rounded TSA nominal time; accuracy unspecified**. A quantitative
+accuracy guarantee requires the token's accuracy field or independently
+trusted TSA policy evidence. Full verification supports v2 bundles with
+subject attestation and RFC 3161
+evidence, including Allow and Deny outcomes.
+[Offline reviewer pack](crates/exo-verify/docs/rotation-review/README.md) ·
+[Signing profile](crates/exo-verify/docs/signing-profile.md)
+
 ## Architecture
 
 ```
