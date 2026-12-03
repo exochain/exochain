@@ -38,6 +38,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Align first-party Rust, npm and Python package versions at 0.4.0 without
   upgrading third-party dependencies. This entry does not claim publication.
 
+### Added
+
+- Verify exported Allow and Deny receipts after validator rotation using
+  genuine RFC 3161 test evidence. The reviewer pack includes both examples,
+  separate trust inputs, digests and commands for offline verification. (#917)
+- Publish the per-variant receipt signing profile and independently reproducible
+  byte vectors. Existing signed bytes, signing domains and receipt IDs are
+  preserved. (#917)
+- Parse signed RFC 3161 accuracy and report nominal genTime and declared
+  accuracy. With declared accuracy, report a conservative millisecond upper
+  bound on when action evidence existed. Otherwise, report rounded TSA
+  nominal time with accuracy unspecified. A quantitative accuracy guarantee
+  requires the token's accuracy field or independently trusted TSA policy
+  evidence. Missing TSA trust anchors have a distinct verification error. (#917)
+
+### Changed (breaking)
+
+- `VerifiedReceipt.trusted_time` becomes `action_evidence_existed_by`, and
+  `subject_signed_at` becomes `subject_declared_time`.
+- `VerifiedReceipt.inclusion` uses the new public `InclusionVerification`
+  enum. Verified results also expose the stored decision, reason codes and TSA
+  timing metadata. Public result structs and the changed error and inclusion
+  enums are non-exhaustive.
+- `VerifyError::StaleTreeHead` becomes `CheckpointMismatch`. An exact match
+  includes the full signed head. Diagnosing rollback requires more evidence
+  than a mismatch.
+- The verifier CLI reports the chain ID, zero-based position, historical or
+  checkpoint-matched inclusion, authenticated outcome and reasons,
+  action-evidence time, nominal genTime, TSA accuracy and
+  subject-declared time.
+
 ## [0.3.1] - 2026-10-23
 
 Workspace, pins, locks, SDKs, WASM, LYNK, and protocol constants move from

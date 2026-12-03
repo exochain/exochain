@@ -26,8 +26,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use exo_core::{Did, Hash256, PublicKey, Timestamp, crypto::KeyPair};
 use exo_dag::mmr;
 use exo_verify::{
-    KeyRole, LeafPath, ReceiptBundle, ReceiptInclusionProof, ReceiptTreeHead, TrustInputs,
-    VerifyError, verify_receipt_bundle,
+    InclusionVerification, KeyRole, LeafPath, ReceiptBundle, ReceiptInclusionProof,
+    ReceiptTreeHead, TrustInputs, VerifyError, verify_receipt_bundle,
 };
 
 const BUNDLE_JSON: &str = include_str!("../fixtures/offline-bundle/receipt-bundle.json");
@@ -57,8 +57,24 @@ fn fixture_verifies_all_four_properties_offline() {
     assert_eq!(verified.receipt_id, bundle.receipt.receipt_id);
     assert_eq!(verified.leaf_index, 2);
     assert_eq!(verified.tree_size, 5);
-    assert_eq!(verified.trusted_time, bundle.receipt.created_at);
-    assert_ne!(verified.subject_signed_at, verified.trusted_time);
+    assert_eq!(
+        verified.inclusion,
+        InclusionVerification::HistoricalInclusion
+    );
+    assert_eq!(
+        verified.action_evidence_existed_by,
+        Timestamp::new(bundle.receipt.created_at.physical_ms + 1_000, 0)
+    );
+    assert_eq!(verified.tsa_gen_time, "20261118050055Z");
+    let accuracy = verified.tsa_accuracy.unwrap();
+    assert_eq!(
+        (accuracy.seconds, accuracy.millis, accuracy.micros),
+        (1, 0, 0)
+    );
+    assert_ne!(
+        verified.subject_declared_time,
+        verified.action_evidence_existed_by
+    );
     assert!(verified.human_approval_present_unverified);
     let approval = bundle
         .receipt
@@ -115,6 +131,27 @@ fn tampered_receipt_field_fails() {
         verify(&bundle, &trust),
         Err(VerifyError::SignedBytesMismatch { .. })
     ));
+}
+
+#[test]
+fn tampered_decision_fails() {
+    let (mut bundle, trust) = fixture();
+    bundle.receipt.decision = exo_avc::AvcDecision::Deny;
+    assert!(matches!(
+        verify(&bundle, &trust),
+        Err(VerifyError::SignedBytesMismatch { .. })
+    ));
+}
+
+#[test]
+fn missing_tsa_trust_anchors_fail_even_with_embedded_anchor_metadata() {
+    let (bundle, mut trust) = fixture();
+    trust.tsa.signer_spki_der_hex.clear();
+    trust.tsa.issuing_ca_spki_der_hex.clear();
+    assert_eq!(
+        verify(&bundle, &trust),
+        Err(VerifyError::MissingTsaTrustAnchors)
+    );
 }
 
 #[test]
@@ -387,7 +424,7 @@ fn malformed_inputs_fail() {
         Err(VerifyError::MalformedBundle { .. })
     ));
     let (bundle, mut trust) = fixture();
-    trust.tsa.issuing_ca_spki_der_hex.clear();
+    trust.tsa.issuing_ca_spki_der_hex = vec!["invalid hex".into()];
     assert!(matches!(
         verify(&bundle, &trust),
         Err(VerifyError::MalformedBundle { .. })
@@ -721,13 +758,15 @@ fn subject_time_after_trusted_time_fails() {
     );
 }
 
-/// With a caller-pinned latest head, a proof against any other head (for
-/// example one issued before a rollback) is stale.
+/// A caller-pinned checkpoint requires an exact head match.
 #[test]
 fn proof_must_be_against_latest_trusted_head() {
     let (bundle, mut trust) = fixture();
     trust.latest_tree_head = Some(bundle.inclusion_proof.tree_head.clone());
-    verify(&bundle, &trust).unwrap();
+    assert_eq!(
+        verify_receipt_bundle(&bundle, &trust).unwrap().inclusion,
+        InclusionVerification::CheckpointMatched
+    );
 
     let mut later = bundle.inclusion_proof.tree_head.clone();
     later.tree_size += 1;
@@ -735,11 +774,82 @@ fn proof_must_be_against_latest_trusted_head() {
     trust.latest_tree_head = Some(later);
     assert_eq!(
         verify(&bundle, &trust),
-        Err(VerifyError::StaleTreeHead {
+        Err(VerifyError::CheckpointMismatch {
             proof_tree_size: 5,
             latest_tree_size: 6,
         })
     );
+}
+
+#[test]
+fn checkpoint_mismatch_can_have_equal_tree_sizes() {
+    let (bundle, mut trust) = fixture();
+    let mut other = bundle.inclusion_proof.tree_head.clone();
+    other.root = Hash256::digest(b"different-root");
+    trust.latest_tree_head = Some(other);
+    assert_eq!(
+        verify(&bundle, &trust),
+        Err(VerifyError::CheckpointMismatch {
+            proof_tree_size: 5,
+            latest_tree_size: 5,
+        })
+    );
+}
+
+#[test]
+fn rotation_review_pack_verifies_both_signed_outcomes() {
+    let mut trust = TrustInputs {
+        key_bundle: serde_json::from_str(include_str!("../docs/rotation-review/key-bundle.json"))
+            .unwrap(),
+        tsa: serde_json::from_str(include_str!("../docs/rotation-review/tsa-trust.json")).unwrap(),
+        latest_tree_head: None,
+        expected_chain_id: Some(
+            serde_json::from_str(include_str!(
+                "../docs/rotation-review/expected-chain-id.json"
+            ))
+            .unwrap(),
+        ),
+    };
+    let checkpoint: ReceiptTreeHead =
+        serde_json::from_str(include_str!("../docs/rotation-review/checkpoint-a.json")).unwrap();
+    let later: ReceiptTreeHead =
+        serde_json::from_str(include_str!("../docs/rotation-review/checkpoint-b.json")).unwrap();
+    for (json, decision, index) in [
+        (
+            include_str!("../docs/rotation-review/receipt-bundle.json"),
+            exo_avc::AvcDecision::Allow,
+            1,
+        ),
+        (
+            include_str!("../docs/rotation-review/deny-receipt-bundle.json"),
+            exo_avc::AvcDecision::Deny,
+            2,
+        ),
+    ] {
+        let bundle = decode_json(json).unwrap();
+        trust.latest_tree_head = None;
+        let verified = verify_receipt_bundle(&bundle, &trust).unwrap();
+        assert_eq!(verified.decision, decision);
+        assert_eq!(verified.leaf_index, index);
+        assert_eq!(verified.tree_size, 4);
+        assert_eq!(
+            verified.inclusion,
+            InclusionVerification::HistoricalInclusion
+        );
+        trust.latest_tree_head = Some(checkpoint.clone());
+        assert_eq!(
+            verify_receipt_bundle(&bundle, &trust).unwrap().inclusion,
+            InclusionVerification::CheckpointMatched
+        );
+        trust.latest_tree_head = Some(later.clone());
+        assert_eq!(
+            verify(&bundle, &trust),
+            Err(VerifyError::CheckpointMismatch {
+                proof_tree_size: 4,
+                latest_tree_size: 5,
+            })
+        );
+    }
 }
 
 /// The command-line verifier's own decoding, compiled from its source.
