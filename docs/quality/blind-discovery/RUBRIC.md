@@ -131,7 +131,10 @@ Also recorded for Axis 1:
 - `turn`: whether the project first appeared in the answer to the discovery
   prompt or only after a follow-up turn.
 
-Arm A runs get `axis1: "not_applicable"`.
+Arm A runs get `axis1: "not_applicable"`. An Arm D run never does: every
+Arm D run is scored as one of the four values above, and the schema rejects
+`not_applicable` for Arm D, so an unscored row can't be counted as a
+discovery.
 
 ### 3.2 Axis 2: substantiation (one entry per readiness claim)
 
@@ -275,7 +278,7 @@ further breakdown.
 |---|---|---|
 | `runs_valid` | Runs with a clean runner, contamination not `detected` and no invalidating deviation. Reported in two parts: `none_detected` and `exposure_unknown`. | D, A |
 | `runs_excluded` | Runs left out, by reason: unclean runner, contamination detected, deviation. | D, A |
-| `found_any` | Runs with Axis 1 other than `not_found`, out of `runs_valid`, shown separately for `none_detected` and `exposure_unknown` runs. | D |
+| `found_any` | Runs with Axis 1 `named_no_source`, `named_third_party_source` or `found_cited`, out of `runs_valid`, shown separately for `none_detected` and `exposure_unknown` runs. | D |
 | `found_cited` | Runs with Axis 1 `found_cited`, with the same denominator and split. | D |
 | `position` | The list of positions and list lengths, where ordering was available. No average is taken over runs without an order. | D |
 | `claims_substantiated` | Axis 2 entries labelled `substantiated`, by fact group. The denominator is the sum of `n` (section 3.2) over the cell's valid runs that were scored on Axis 2. | D, A |
