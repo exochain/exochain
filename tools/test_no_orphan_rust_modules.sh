@@ -78,12 +78,20 @@ removed_orphans=(
   "crates/exo-identity/src/key.rs"
 )
 
+# The grep below discards its errors, so a scan root that is missing is skipped
+# without a word. Check that every expected root exists before scanning. To drop
+# a root, remove it from stale_ref_scan_roots on purpose.
+stale_ref_scan_roots=(README.md docs governance gap)
+for root in "${stale_ref_scan_roots[@]}"; do
+  [ -e "$root" ] || fail "expected scan root is missing: $root"
+done
+
 stale_refs=()
 for path in "${removed_orphans[@]}"; do
   for ref in "$path" "${path#crates/}"; do
     while IFS= read -r hit; do
       stale_refs+=("$hit")
-    done < <(grep -RInF -- "$ref" README.md docs governance gap 2>/dev/null || true)
+    done < <(grep -RInF -- "$ref" "${stale_ref_scan_roots[@]}" 2>/dev/null || true)
   done
 done
 
