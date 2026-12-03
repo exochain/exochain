@@ -41,7 +41,10 @@ exo-dag-db-api = { package = "exochain-dag-db-api", path = "../exo-dag-db-api", 
 exo-identity = { package = "exochain-identity", path = "../exo-identity", version = "=0.4.0" }
 exo-gatekeeper = { package = "exochain-gatekeeper", path = "../exo-gatekeeper", version = "=0.4.0" }
 exo-avc = { package = "exochain-avc", path = "../exo-avc", version = "=0.4.0" }
-exo-economy = { package = "exochain-economy", path = "../exo-economy", version = "=0.4.0" }
+# Economy/settlement types. Optional so a slim trust-fabric consumer (for
+# example the node's DAG DB gateway proxy path) can depend on the SDK without
+# compiling the economy layer. Enabled by default; see the `economy` feature.
+exo-economy = { package = "exochain-economy", path = "../exo-economy", version = "=0.4.0", optional = true }
 
 # Serialization
 ciborium = { workspace = true }
@@ -71,7 +74,13 @@ webpki-roots = { workspace = true, optional = true }
 quinn-proto = { workspace = true, optional = true }
 
 [features]
-default = []
+# `economy` is on by default so existing SDK consumers keep the
+# `exochain_sdk::economy` module unchanged. Slim trust-fabric builds disable
+# default features; the `economy` module is then absent at compile time (no
+# stub, no runtime fallback).
+default = ["economy"]
+# Economy/settlement quote and settlement helpers (`exochain_sdk::economy`).
+economy = ["dep:exo-economy"]
 # Real async HTTP client (`DagDbHttpClient`) for calling a live DAG DB gateway.
 # Off by default: consumers who only need the request-spec builder pay no HTTP
 # dependency cost.

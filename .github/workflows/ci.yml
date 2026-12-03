@@ -63,6 +63,15 @@ jobs:
       - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae
       - name: Build workspace (release)
         run: bash tools/ci_cargo_retry.sh cargo build --workspace --release
+      # #902: exochain-node ships two production selections. The workspace
+      # build above covers the default (trust-fabric + economy); the slim
+      # trust-fabric selection must also resolve without exochain-economy on
+      # any path and build in release. Runtime smoke for both is in Gate 13,
+      # which has the Postgres instance the node requires to start.
+      - name: Node feature selection graph (default keeps economy, slim excludes it)
+        run: bash tools/test_node_feature_selections.sh graph
+      - name: Build slim trust-fabric node (release, no economy)
+        run: bash tools/ci_cargo_retry.sh cargo build --release --locked -p exochain-node --bin exochain --no-default-features --features trust-fabric
 
   # -----------------------------------------------------------------------
   # Gate 2: Test
@@ -78,6 +87,8 @@ jobs:
       - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae
       - name: Run all workspace tests
         run: cargo test --workspace
+      - name: Run exochain-node tests (slim trust-fabric selection, no economy)
+        run: cargo test -p exochain-node --no-default-features --features trust-fabric
       - name: Run tests in release mode (determinism check)
         run: cargo test --workspace --release
 
@@ -259,6 +270,8 @@ jobs:
           cargo clippy --version
       - name: Clippy (all workspace targets, deny all warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (exochain-node slim trust-fabric selection, deny all warnings)
+        run: cargo clippy -p exochain-node --all-targets --no-default-features --features trust-fabric -- -D warnings
 
   # -----------------------------------------------------------------------
   # Gate 5: Format
@@ -690,6 +703,23 @@ jobs:
         run: cargo test -p exochain-gateway --lib --features production-db -- --test-threads=1
       - name: Run DB-backed integration tests
         run: cargo test --workspace --test '*' --features exochain-gateway/production-db
+      # #902: start each exochain-node selection against this job's Postgres
+      # and check health, readiness, the core API, and the economy surface
+      # (served by default; absent with an empty 404 in the slim build).
+      - name: Build default node selection
+        run: bash tools/ci_cargo_retry.sh cargo build --locked -p exochain-node --bin exochain
+      - name: Smoke default node selection (economy on)
+        env:
+          EXO_DAGDB_TENANT_ID: ci-node-smoke
+          EXO_DAGDB_NAMESPACE: default-selection
+        run: bash tools/test_node_feature_selections.sh smoke target/debug/exochain default
+      - name: Build slim trust-fabric node selection (no economy)
+        run: bash tools/ci_cargo_retry.sh cargo build --locked -p exochain-node --bin exochain --no-default-features --features trust-fabric
+      - name: Smoke slim trust-fabric node selection (economy absent)
+        env:
+          EXO_DAGDB_TENANT_ID: ci-node-smoke
+          EXO_DAGDB_NAMESPACE: slim-selection
+        run: bash tools/test_node_feature_selections.sh smoke target/debug/exochain slim
       - name: Stop Postgres
         if: always()
         run: docker compose -f docker-compose.ci.yml down

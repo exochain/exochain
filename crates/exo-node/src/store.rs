@@ -31,14 +31,19 @@ mod store_postgres;
 use std::sync::Arc;
 use std::{collections::BTreeSet, future::Future, path::Path};
 
-use exo_core::types::{Did, Hash256, Signature, Timestamp, TrustReceipt};
+#[cfg(feature = "economy")]
+use exo_core::types::Timestamp;
+use exo_core::types::{Did, Hash256, Signature, TrustReceipt};
 use exo_dag::{
     consensus::{CommitCertificate, Vote},
     dag::DagNode,
     error::{DagError, Result as DagResult},
 };
+#[cfg(feature = "economy")]
 use exo_economy::{EconomyObjectKind, EconomyRecordAnchor};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
+#[cfg(feature = "economy")]
+use serde::de::DeserializeOwned;
 use sqlx::PgPool;
 
 /// Map a SQLite / CBOR error into `DagError::StoreError`.
@@ -95,6 +100,7 @@ fn encode_cbor<T: Serialize>(value: &T, field: &str) -> DagResult<Vec<u8>> {
     Ok(buf)
 }
 
+#[cfg(feature = "economy")]
 fn decode_cbor<T: DeserializeOwned>(bytes: &[u8], field: &str) -> DagResult<T> {
     ciborium::from_reader(bytes).map_err(|e| store_err(format!("{field} CBOR decode: {e}")))
 }
@@ -1458,7 +1464,15 @@ impl SqliteDagStore {
 
         Ok(())
     }
+}
 
+/// Economy/settlement object and anchor persistence (#902). Compiled only with
+/// the node `economy` feature; slim trust-fabric builds have no caller for
+/// these methods. The economy tables themselves are still created by
+/// `SqliteDagStore::open` in every build so a data directory stays compatible
+/// across default and slim binaries.
+#[cfg(feature = "economy")]
+impl SqliteDagStore {
     fn latest_economy_anchor_hash_tx(tx: &rusqlite::Transaction<'_>) -> DagResult<Hash256> {
         let result: Result<Vec<u8>, rusqlite::Error> = tx.query_row(
             "SELECT value FROM economy_meta WHERE key = 'latest_anchor_hash'",
@@ -1656,6 +1670,7 @@ mod tests {
 
     use exo_core::types::{Did, Signature};
     use exo_dag::dag::{Dag, DeterministicDagClock, append};
+    #[cfg(feature = "economy")]
     use exo_economy::{
         EconomyObjectKind, LegacyReceipt, Mission, apex_velocity_catalyst_client_services_mission,
         archon_exoforge_legacy_receipt,
@@ -1756,6 +1771,30 @@ mod tests {
         assert_eq!(retrieved.unwrap().hash, node.hash);
     }
 
+    /// #902: the economy tables are part of the store schema in every build,
+    /// including slim trust-fabric builds that compile no economy code, so a
+    /// data directory written by a default node opens unchanged in a slim one
+    /// (and vice versa) without dropping or migrating economy records.
+    #[test]
+    fn economy_tables_exist_in_every_feature_selection() {
+        let store = temp_store();
+        let conn = store.sqlite_conn().unwrap();
+        for table in ["economy_objects", "economy_anchors", "economy_meta"] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    params![table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                count, 1,
+                "{table} must exist regardless of the economy feature"
+            );
+        }
+    }
+
+    #[cfg(feature = "economy")]
     #[test]
     fn economy_object_persistence_round_trips_and_hash_links_anchors() {
         let mut store = temp_store();
@@ -1809,6 +1848,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "economy")]
     #[test]
     fn economy_object_persistence_rejects_duplicate_or_zero_ids() {
         let mut store = temp_store();

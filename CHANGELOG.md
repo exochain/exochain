@@ -27,6 +27,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Make the economy and settlement layer optional in `exochain-node`. The node's
+  default feature set is now `["trust-fabric", "economy"]` and keeps the same
+  node surface as before. A slim trust-fabric build is selected with
+  `cargo build --release --locked -p exochain-node --bin exochain --no-default-features --features trust-fabric`;
+  it omits `exochain-economy`, registers no `/api/v1/economy/*` route (an empty
+  404 after the unchanged bearer-auth layer), logs that the economy layer is not
+  compiled in, and still creates the economy tables so data directories stay
+  compatible across selections. CI asserts both dependency graphs and builds,
+  tests, lints and smoke-tests both selections (issue #902).
+- Breaking for downstream builds: `exochain-sdk` now has a default-on `economy`
+  feature that gates `exochain_sdk::economy`. Consumers that set
+  `default-features = false` and use `exochain_sdk::economy` must add
+  `features = ["economy"]` to keep that module. Building `exochain-node` with `--no-default-features` no longer
+  includes the economy layer; add `--features economy` to keep it.
 - Production MCP callers must supply exact-action authorization and a shared
   durable execution journal before dispatch (PR #891). Deploy the updated node
   before upgrading callers; unknown AVC request fields now fail closed.
