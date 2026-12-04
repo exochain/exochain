@@ -97,7 +97,12 @@ digest_two="$(run_validator "$raw_root" "$metadata_file" "$lock_file" "$canonica
 # bytes and digest. Refreshed for snow 0.9.7 (RUSTSEC-2026-0626): the
 # previous digest was first reproduced from the unmodified lock, then two
 # independent validations of the updated lock produced this digest.
-expected_digest=4977f55cddd688e998ef75589d9c55932f1ba48f6333b1cfa081a2a8aeb8c977
+# Refreshed for the RISC Zero 3.1.0 remediation (risc0-zkvm 3.1.0; risc0
+# circuits 4.1.0; risc0-zkp/binfmt/groth16 3.0.6; risc0-core 3.0.2;
+# risc0-zkvm-platform and risc0-zkos-v1compat 2.2.3): the previous digest
+# 4977f55c... was first reproduced from the unmodified lock, then two
+# independent validations of the updated lock produced this digest.
+expected_digest=a98495e7cb8a6415bb5c42be48e4eda12d1650cbb3ee967474f2ce123409fb0f
 [ "$digest_one" = "$expected_digest" ] && [ "$digest_two" = "$expected_digest" ] \
   || fail "exact cargo-cyclonedx 0.5.9 corpus did not produce the reviewed canonical digest"
 /usr/bin/diff -ru "$canonical_one" "$canonical_two" >/dev/null \

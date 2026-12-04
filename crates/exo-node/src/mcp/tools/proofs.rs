@@ -1657,7 +1657,7 @@ mod tests {
     }
 
     #[test]
-    fn execute_verify_cgr_proof_verifies_risc0_receipt() {
+    fn execute_verify_cgr_proof_rejects_pre_upgrade_risc0_receipt() {
         let combinator = Combinator::Identity;
         let input = CombinatorInput::new().with("k", "v");
         let (_output, trace) = exo_gatekeeper::reduce_with_trace(&combinator, &input).unwrap();
@@ -1679,10 +1679,11 @@ mod tests {
             "receipt_hex": hex::encode(receipt),
         });
         let result = execute_verify_cgr_proof(&params, &NodeContext::empty());
-        assert!(!result.is_error, "{}", result.content[0].text());
-        let v: Value = serde_json::from_str(result.content[0].text()).expect("valid JSON");
-        assert_eq!(v["replay_ok"], true);
-        assert_eq!(v["risc0_ok"], true);
+        assert!(
+            result.is_error,
+            "a pre-upgrade RISC Zero receipt must be a tool error, never success: {}",
+            result.content[0].text()
+        );
     }
 
     #[test]

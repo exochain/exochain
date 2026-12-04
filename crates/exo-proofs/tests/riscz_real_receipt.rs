@@ -14,7 +14,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Verifies a committed RISC Zero receipt for CGR Identity reduction.
+//! Committed RISC Zero receipts for CGR Identity reduction against the real verifier.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -30,8 +30,10 @@ fn fixture(name: &str) -> Vec<u8> {
     })
 }
 
+/// The receipt committed before the RISC Zero 3.1.0 upgrade (proven with
+/// risc0-zkvm 3.0.5 circuits) must never verify on the patched verifier.
 #[test]
-fn verifies_committed_cgr_identity_receipt() {
+fn rejects_pre_upgrade_cgr_identity_receipt() {
     let receipt = fixture("cgr_identity_receipt.cbor");
     let envelope_bytes = fixture("cgr_identity_envelope.cbor");
     let envelope: ProofEnvelope =
@@ -40,8 +42,9 @@ fn verifies_committed_cgr_identity_receipt() {
         envelope.backend_id,
         exo_proofs::envelope::BackendId::RiscZero
     );
-    let ok = envelope
-        .verify(&receipt)
-        .expect("real RISC Zero receipt must verify");
-    assert!(ok);
+    let result = envelope.verify(&receipt);
+    assert!(
+        result.is_err(),
+        "pre-upgrade RISC Zero receipt must be rejected by the 3.1.0 verifier, got {result:?}"
+    );
 }

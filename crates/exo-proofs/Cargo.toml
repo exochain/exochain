@@ -63,8 +63,12 @@ ciborium = { workspace = true }
 # decoding) buildable off std. This crate deliberately does NOT depend on any
 # "prove"/"client"/"bonsai" feature -- pulling those in would reintroduce the
 # exact heavy prover surface (and its supply chain) this seam is designed to
-# avoid on the verify-only path.
-risc0-zkvm = { version = "=3.0.5", default-features = false, features = ["std"], optional = true }
+# avoid on the verify-only path. "disable-dev-mode" compiles out RISC Zero's
+# development-mode receipt acceptance, so a FakeReceipt can never verify on
+# the host verifier regardless of RISC0_DEV_MODE. Pinned to the patched 3.1.0
+# stack; tools/test_security_critical_dependencies_pinned.sh rejects the
+# affected 3.0.5 / circuit 4.0.4 / groth16 3.0.4 releases in every lock.
+risc0-zkvm = { version = "=3.1.0", default-features = false, features = ["std", "disable-dev-mode"], optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

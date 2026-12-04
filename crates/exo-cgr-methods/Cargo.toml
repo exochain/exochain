@@ -31,7 +31,7 @@ name = "exo_cgr_methods"
 path = "src/lib.rs"
 
 [build-dependencies]
-risc0-build = "=3.0.5"
+risc0-build = "=3.0.7"
 
 [package.metadata.risc0]
 methods = ["guest"]

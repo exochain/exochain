@@ -18,7 +18,8 @@
 //!
 //! [`Risc0Groth16Verifier`] is a concrete [`crate::envelope::RiscZeroReceiptVerifier`]
 //! implementation backed by the actual, vendored `risc0-zkvm` crate (verifier-only:
-//! `default-features = false, features = ["std"]` — no prover, no client API, no
+//! `default-features = false, features = ["std", "disable-dev-mode"]` — no
+//! development-mode receipts, no prover, no client API, no
 //! Bonsai remote-proving surface). It exists as a **reviewable artifact**, frozen
 //! for external cryptographic review (ratified decision D1, `GAP-REGISTRY.md`
 //! VCG-001).
