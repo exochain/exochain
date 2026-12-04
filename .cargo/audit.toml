@@ -62,4 +62,18 @@ ignore = [
     # Time-limited maintainer exception 2026-11-20, expires 2027-01-31.
     # https://github.com/exochain/exochain/issues/922
     "RUSTSEC-2026-0534",
+
+    # curve25519-dalek 4.1.3 AVX-512 backend scalar multiplication arithmetic bug
+    # (RUSTSEC-2026-0620, dalek-cryptography/curve25519-dalek#934). Patched only
+    # in >=5.1.0, but frost-ed25519 and frost-ristretto255 3.0.0 pin the 4.x
+    # line, so no clean bump exists. The vulnerable AVX-512 code in 4.1.3 is
+    # compiled only when rustc is a nightly channel (cfg(nightly) in build.rs);
+    # the checked-in CI, release and Docker recipes use stable Rust.
+    # Time-limited exception selected 2026-12-04. Exception security owner: tazmon95
+    # (John Fitzpatrick). EXPIRES 2027-01-04. Remove this entry only when the
+    # resolved graph rules out affected curve25519-dalek instances and both gates
+    # pass without it. Renewal is a separate written approval. Disposition record:
+    # docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md
+    # https://github.com/exochain/exochain/issues/928
+    "RUSTSEC-2026-0620",
 ]
