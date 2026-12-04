@@ -78,20 +78,61 @@ removed_orphans=(
   "crates/exo-identity/src/key.rs"
 )
 
-# The grep below discards its errors, so a scan root that is missing is skipped
-# without a word. Check that every expected root exists before scanning. To drop
-# a root, remove it from stale_ref_scan_roots on purpose.
+# Check that every expected root exists before scanning, so a missing root is
+# reported by name. To drop a root, remove it from stale_ref_scan_roots on
+# purpose.
 stale_ref_scan_roots=(README.md docs governance gap)
-for root in "${stale_ref_scan_roots[@]}"; do
-  [ -e "$root" ] || fail "expected scan root is missing: $root"
-done
+
+require_scan_roots() {
+  local root
+  for root in "$@"; do
+    [ -e "$root" ] || fail "expected scan root is missing: $root"
+  done
+}
+
+# stale_ref_hits <reference> <root...>: prints matching lines. grep exits 0 on a
+# match and 1 on no match; any other status (an unreadable or missing path, a
+# missing or killed grep) means the scan did not complete, and that fails the
+# check.
+stale_ref_hits() {
+  local ref="$1" out status=0
+  shift
+  out=$(grep -RInF -- "$ref" "$@") || status=$?
+  case "$status" in
+    0) printf '%s\n' "$out" ;;
+    1) ;;
+    *) fail "stale reference scan did not complete (grep exit $status)" ;;
+  esac
+}
+
+# The scan must be able to fail: plant one reference in a fixture root and
+# require a hit, a clean result for an absent reference, and a failure for a
+# root that does not exist.
+stale_ref_fixture_dir=$(mktemp -d)
+printf '%s\n' "See exo-fixture/src/removed.rs for details." >"$stale_ref_fixture_dir/doc.md"
+[ -n "$(stale_ref_hits "exo-fixture/src/removed.rs" "$stale_ref_fixture_dir")" ] \
+  || fail "stale reference scan did not catch its fixture"
+[ -z "$(stale_ref_hits "exo-fixture/src/absent.rs" "$stale_ref_fixture_dir")" ] \
+  || fail "stale reference scan matched an absent reference"
+if (stale_ref_hits "exo-fixture/src/removed.rs" "$stale_ref_fixture_dir/missing-root") >/dev/null 2>&1; then
+  fail "stale reference scan did not fail when grep could not read a root"
+fi
+if (require_scan_roots "$stale_ref_fixture_dir" "$stale_ref_fixture_dir/missing-root") 2>/dev/null; then
+  fail "scan root check did not reject a missing root"
+fi
+rm -rf "$stale_ref_fixture_dir"
+
+require_scan_roots "${stale_ref_scan_roots[@]}"
 
 stale_refs=()
 for path in "${removed_orphans[@]}"; do
   for ref in "$path" "${path#crates/}"; do
+    hits=$(stale_ref_hits "$ref" "${stale_ref_scan_roots[@]}")
     while IFS= read -r hit; do
-      stale_refs+=("$hit")
-    done < <(grep -RInF -- "$ref" "${stale_ref_scan_roots[@]}" 2>/dev/null || true)
+      if [ -n "$hit" ]; then
+        stale_refs+=("$hit")
+      fi
+    done <<<"$hits"
   done
 done
 
