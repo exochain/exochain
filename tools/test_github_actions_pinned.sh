@@ -37,9 +37,35 @@ workflows=(.github/workflows/*.yml .github/workflows/*.yaml)
 ((${#workflows[@]} > 0)) || fail "no workflow files found under .github/workflows"
 [[ -f .github/workflows/ci.yml ]] || fail "expected workflow is missing: .github/workflows/ci.yml"
 
+# uses_lines <workflow>: prints every `uses:` line with its line number. grep
+# exits 0 on a match and 1 on no match; any other status means the scan did not
+# complete, and that fails the check.
+uses_lines() {
+  local out status=0
+  out=$(grep -nE 'uses:[[:space:]]+[^[:space:]#]+@[^[:space:]#]+' "$1") || status=$?
+  case "$status" in
+    0) printf '%s\n' "$out" ;;
+    1) ;;
+    *) fail "action pin scan did not complete for $1 (grep exit $status)" ;;
+  esac
+}
+
+# The scan must be able to fail: require a hit on a planted line, and a failure
+# for a file that does not exist.
+uses_fixture_dir=$(mktemp -d)
+printf '%s\n' "      - uses: example/action@v1" >"$uses_fixture_dir/workflow.yml"
+[[ -n "$(uses_lines "$uses_fixture_dir/workflow.yml")" ]] \
+  || fail "action pin scan did not catch its fixture"
+if (uses_lines "$uses_fixture_dir/missing.yml") >/dev/null 2>&1; then
+  fail "action pin scan did not fail on a missing workflow file"
+fi
+rm -rf "$uses_fixture_dir"
+
 violations=()
 for workflow in "${workflows[@]}"; do
+  workflow_uses=$(uses_lines "$workflow")
   while IFS= read -r match; do
+    [[ -z "$match" ]] && continue
     line_no=${match%%:*}
     uses_ref=${match#*:}
     uses_ref=${uses_ref#*uses:}
@@ -53,7 +79,7 @@ for workflow in "${workflows[@]}"; do
     if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
       violations+=("${workflow}:${line_no}: ${uses_ref}")
     fi
-  done < <(grep -nE 'uses:[[:space:]]+[^[:space:]#]+@[^[:space:]#]+' "$workflow" || true)
+  done <<<"$workflow_uses"
 done
 
 if ((${#violations[@]} > 0)); then
