@@ -55,7 +55,12 @@ TOOLS_NIGHTLY_COUNTS = {
     "tools/test_github_actions_pinned.sh": 11,
     "tools/test_rustsec_0620_assumptions.sh": None,
 }
-REQUIRED_LOCKS = ("Cargo.lock", "fuzz/Cargo.lock", "crates/exo-cgr-methods/guest/Cargo.lock")
+REQUIRED_LOCKS = (
+    "Cargo.lock",
+    "fuzz/Cargo.lock",
+    "crates/exo-cgr-methods/guest/Cargo.lock",
+    "crates/exo-cgr-prover/Cargo.lock",
+)
 WORKFLOW_COMPILER_KEY = re.compile(r"^\s*(?:-\s*)?(RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTUP_TOOLCHAIN)\s*:")
 CARGO_PLUS = re.compile(r"cargo\s+\+(\S+)")
 RUSTUP_SELECT = re.compile(r"rustup\s+(?:default|override)\b")
@@ -334,6 +339,7 @@ def t_lock():
 errs = scratch(t_lock)
 assert any("other/Cargo.lock" in e for e in errs), "self-test: bad checksum in a nested lock must be rejected"
 assert any("fuzz/Cargo.lock is missing" in e for e in errs), "self-test: a deleted reviewed lock must be rejected"
+assert any("crates/exo-cgr-prover/Cargo.lock is missing" in e for e in errs), "self-test: a deleted fixture-generator lock must be rejected"
 assert BACKEND_RE.search("-C target-cpu=native")
 # Real check.
 with open(".cargo/audit-expiry.toml", "rb") as handle:
