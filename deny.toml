@@ -100,8 +100,9 @@ ignore = [
     # only on a nightly rustc (cfg(nightly) in build.rs); the checked-in CI,
     # release and Docker recipes use stable Rust.
     # Time-limited exception selected 2026-12-04. Exception security owner: tazmon95
-    # (John Fitzpatrick). EXPIRES 2027-01-04: remove this entry and upgrade, or
-    # re-approve in writing, by then. Expiry is checked from
+    # (John Fitzpatrick). EXPIRES 2027-01-04. Remove this entry only when the
+    # resolved graph rules out affected curve25519-dalek instances and both gates
+    # pass without it. Renewal is a separate written approval. Expiry is checked from
     # .cargo/audit-expiry.toml (Gate 6, and Gate 7 through the pin guard).
     # Disposition record: docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md
     # https://github.com/exochain/exochain/issues/928
