@@ -132,11 +132,66 @@ assert_contains "$validator_prompt" "LLM judgment"
 
 overclaim_subject="EXOCHAIN"
 overclaim_predicate="never stores decryptable payload material"
+# This scan used `rg ... | grep ... || true`. That reports no match whenever
+# ripgrep does not complete, including exit 127 when ripgrep is not installed,
+# which is the case on the CI runner. Use `git grep` (git is already required
+# by this script). Unlike ripgrep, which reads every file that is not ignored or
+# hidden, git grep reads tracked files only. Check that every expected root
+# exists, and treat any exit status other than 0 (match) or 1 (no match) from
+# either stage of the scan as a failure. To drop a root, remove it from
+# overclaim_scan_roots on purpose.
+overclaim_scan_roots=(INTEGRATION.md docs crates packages tools)
+overclaim_scan_exclude="docs/superpowers/plans/2026-07-08-llm-usage-receipt-extensions.md"
+
+require_overclaim_roots() {
+  local root
+  for root in "$@"; do
+    [[ -e "$root" ]] || fail "expected scan root is missing: $root"
+  done
+}
+
+# overclaim_lines <git grep args...>: print lines that carry the predicate and
+# the subject. Fails when either grep stage does not complete.
+overclaim_lines() {
+  local hits status=0 subject_hits subject_status=0
+  hits=$(git grep -n -i -F -e "$overclaim_predicate" "$@") || status=$?
+  case "$status" in
+    0) ;;
+    1) return 0 ;;
+    *) fail "overclaim scan did not complete (git grep exit $status)" ;;
+  esac
+  subject_hits=$(grep -Ei -- "$overclaim_subject" <<<"$hits") || subject_status=$?
+  case "$subject_status" in
+    0) printf '%s\n' "$subject_hits" ;;
+    1) ;;
+    *) fail "overclaim subject filter did not complete (grep exit $subject_status)" ;;
+  esac
+}
+
+# The scan must be able to fail. Build a throwaway repository with one tracked
+# overclaim line and one tracked predicate-only line, then run the same function
+# in the same tracked-file mode as the real scan: it must catch the overclaim,
+# skip the predicate-only line, honour an :(exclude) pathspec, and the root
+# check must reject a missing root.
+overclaim_fixture_dir=$(mktemp -d)
+printf '%s\n' "${overclaim_subject} ${overclaim_predicate}." >"$overclaim_fixture_dir/claim.md"
+printf '%s\n' "The relay ${overclaim_predicate}." >"$overclaim_fixture_dir/other.md"
+git -C "$overclaim_fixture_dir" init -q
+git -C "$overclaim_fixture_dir" add -f claim.md other.md
+overclaim_fixture_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines -- .)
+[[ "$overclaim_fixture_matches" == *claim.md* ]] || fail "overclaim scan did not catch its fixture"
+[[ "$overclaim_fixture_matches" != *other.md* ]] || fail "overclaim scan matched a line without the subject"
+overclaim_excluded_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines -- . ":(exclude)claim.md")
+[[ -z "$overclaim_excluded_matches" ]] || fail "overclaim scan ignored its :(exclude) pathspec"
+if (require_overclaim_roots "$overclaim_fixture_dir" "$overclaim_fixture_dir/missing-root") 2>/dev/null; then
+  fail "overclaim scan root check did not reject a missing root"
+fi
+rm -rf "$overclaim_fixture_dir"
+
+require_overclaim_roots "${overclaim_scan_roots[@]}"
+
 overclaim_matches=$(
-  rg -n -i -F "$overclaim_predicate" \
-    INTEGRATION.md docs crates packages tools \
-    --glob '!docs/superpowers/plans/2026-07-08-llm-usage-receipt-extensions.md' \
-    | grep -Ei "$overclaim_subject" || true
+  overclaim_lines -- "${overclaim_scan_roots[@]}" ":(exclude)$overclaim_scan_exclude"
 )
 if [[ -n "$overclaim_matches" ]]; then
   fail "LLM usage custody docs must distinguish receipt minimization from DAG DB custody: $overclaim_matches"

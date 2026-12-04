@@ -322,16 +322,80 @@ if grep -E '^[[:space:]]+exo-(core|node|identity|consent|authority|dag|proofs|ga
   fail "release publish loop must use final exochain-* package names, not legacy exo-* names"
 fi
 
-stale_cargo_selectors="$fixture_dir/stale-cargo-selectors.out"
-if rg -n -- 'cargo [^\n]*(^|[[:space:]])(-p|--packages)[[:space:]]+(exo-[A-Za-z0-9_-]+|decision-forum)([[:space:]]|$)' .github tools crates Dockerfile deploy >"$stale_cargo_selectors"; then
-  cat "$stale_cargo_selectors" >&2
-  fail "Cargo package selectors in CI/tools must use final exochain-* package names"
+# These two scans used `if rg ...; then fail`. That passes whenever ripgrep does
+# not complete: exit 2 when a path cannot be read, and exit 127 when ripgrep is
+# not installed, which is the case on the CI runner. Use git grep, which ships
+# with git and reads tracked files only, so untracked or ignored files cannot
+# change the result. Check that every expected root exists, and treat any exit
+# status other than 0 (match) or 1 (no match) as a failure. To drop a root,
+# remove it from selector_scan_roots on purpose.
+selector_scan_roots=(.github tools crates Dockerfile deploy)
+
+require_selector_roots() {
+  local root
+  for root in "$@"; do
+    [ -e "$root" ] || fail "expected scan root is missing: $root"
+  done
+}
+
+# selector_matches <pattern> <git grep args...>: prints matching lines.
+selector_matches() {
+  local pattern="$1" out status=0
+  shift
+  out=$(git grep -nIE -e "$pattern" "$@") || status=$?
+  case "$status" in
+    0) printf '%s\n' "$out" ;;
+    1) ;;
+    *) fail "selector scan did not complete (git grep exit $status)" ;;
+  esac
+}
+
+# reject_selector_matches <failure message> <pattern> <git grep args...>
+reject_selector_matches() {
+  local message="$1" pattern="$2" out
+  shift 2
+  out=$(selector_matches "$pattern" "$@") || exit 1
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out" >&2
+    fail "$message"
+  fi
+}
+
+stale_package_selector_pattern='cargo .*(^|[[:space:]])(-p|--packages)[[:space:]]+(exo-[A-Za-z0-9_-]+|decision-forum)([[:space:]]|$)'
+stale_feature_selector_pattern='--features[[:space:]]+exo-[A-Za-z0-9_-]+/'
+
+# The scan must be able to fail: plant one stale selector of each kind in a
+# fixture root and require the same rejection function the real scan uses to
+# reject it, and to accept current exochain-* selectors. The legacy prefix is
+# kept in a variable so these lines do not match the scan of tools/ themselves.
+legacy_prefix="exo"
+selector_fixture_root="$fixture_dir/selector-scan-fixture"
+mkdir -p "$selector_fixture_root/stale" "$selector_fixture_root/current"
+printf '%s\n' "cargo test -p ${legacy_prefix}-core" >"$selector_fixture_root/stale/package.sh"
+printf '%s\n' "cargo build --features ${legacy_prefix}-node/demo" >"$selector_fixture_root/stale/feature.sh"
+printf '%s\n' "cargo test -p ${legacy_prefix}chain-core" >"$selector_fixture_root/current/package.sh"
+printf '%s\n' "cargo build --features ${legacy_prefix}chain-node/demo" >"$selector_fixture_root/current/feature.sh"
+for selector_pattern in "$stale_package_selector_pattern" "$stale_feature_selector_pattern"; do
+  if (cd "$selector_fixture_root/stale" \
+    && reject_selector_matches "fixture" "$selector_pattern" --no-index -- .) >/dev/null 2>&1; then
+    fail "selector scan did not reject its stale fixture: $selector_pattern"
+  fi
+  (cd "$selector_fixture_root/current" \
+    && reject_selector_matches "fixture" "$selector_pattern" --no-index -- .) \
+    || fail "selector scan rejected current exochain-* selectors: $selector_pattern"
+done
+if (require_selector_roots "$selector_fixture_root" "$selector_fixture_root/missing-root") 2>/dev/null; then
+  fail "selector scan root check did not reject a missing root"
 fi
 
-stale_feature_selectors="$fixture_dir/stale-feature-selectors.out"
-if rg -n -- '--features[[:space:]]+exo-[A-Za-z0-9_-]+/' .github tools crates Dockerfile deploy >"$stale_feature_selectors"; then
-  cat "$stale_feature_selectors" >&2
-  fail "Cargo feature selectors in CI/tools must use final exochain-* package names"
-fi
+require_selector_roots "${selector_scan_roots[@]}"
+
+reject_selector_matches \
+  "Cargo package selectors in CI/tools must use final exochain-* package names" \
+  "$stale_package_selector_pattern" -- "${selector_scan_roots[@]}"
+
+reject_selector_matches \
+  "Cargo feature selectors in CI/tools must use final exochain-* package names" \
+  "$stale_feature_selector_pattern" -- "${selector_scan_roots[@]}"
 
 printf 'crates.io release packaging test passed\n'
