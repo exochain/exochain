@@ -50,6 +50,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md`.
   `RUSTSEC-2026-0626` stays enforced. This does not claim the advisory is fixed
   or authorize publication (#928).
+- Upgrades the RISC Zero host verifier, CGR prover, methods build and zkVM
+  guest together to the patched 3.1.0 stack (`risc0-zkvm` `3.1.0`,
+  `risc0-build` `3.0.7`; circuits `4.1.0`; `risc0-zkp`, `risc0-binfmt` and
+  `risc0-groth16` `3.0.6`; `risc0-core` `3.0.2`; `risc0-zkvm-platform` and
+  `risc0-zkos-v1compat` `2.2.3`). The host verifier keeps default features
+  off and now also enables `disable-dev-mode`.
+  `tools/test_security_critical_dependencies_pinned.sh` (Gate 7) checks every
+  resolved RISC Zero copy in the root, guest, fixture generator, fuzz and
+  LiveSafe locks, fails if affected releases return, and fails on any resolved
+  `risc0-*` package that is not in its reviewed table. The standalone fixture
+  generator now has a committed lock, which the `RUSTSEC-2026-0620` assumption
+  scan requires.
+- `exochain_verify_cgr_proof` derives the expected CGR envelope from the
+  replayed trace and the reviewed guest image id (`exo_proofs::cgr_guest_image`)
+  and returns a tool error for any other envelope, a pre-upgrade or development
+  receipt, or a malformed receipt. A supplied proof that fails verification
+  never becomes replay-only success. Callers that require a ZK proof must
+  require `risc0_ok=true`. While `RISC0_DEV_MODE` is enabled in the node
+  environment, a receipt-bearing request is a tool error rather than reaching
+  RISC Zero's dev-mode panic; nodes must not set it.
+- Replaces the CGR receipt fixtures with real RISC Zero 3.1.0 Composite and
+  Groth16 receipts and a manifest (digests, lockfile digests, tool versions,
+  Groth16 setup `v2026-10-20.1` and prover image digest, guest image id, and
+  the verification key record: the locked verifier's Groth16 verifying-key
+  and verifier-parameters digests and the circuit versions). The generator
+  refuses tools other than `r0vm` and `cargo-risczero` 3.1.0 and tracked
+  source changes outside the fixtures directory, and records the source git
+  tree, which survives commit re-signing. The pre-upgrade receipt is kept only
+  to prove it is rejected. `accepts_a_genuinely_valid_groth16_receipt` now
+  runs in CI. This does not change VCG-001's pending external review status.
+- Known limitation: a Composite CGR receipt (about 317 KB, about 634 KB as
+  hex) exceeds the unchanged 65,536-byte MCP JSON-RPC message cap, so
+  Composite receipts are not deliverable to `exochain_verify_cgr_proof` over
+  MCP; tests pin that refusal. Groth16 receipts fit and verify end to end over
+  MCP. Raising the cap is a separate decision.
 
 ## [0.3.1] - 2026-10-23
 

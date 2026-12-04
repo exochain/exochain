@@ -2334,6 +2334,7 @@ dependencies = [
  "quinn-proto",
  "rand 0.8.6",
  "reqwest",
+ "risc0-zkvm",
  "rusqlite",
  "rustls",
  "rustls-webpki",

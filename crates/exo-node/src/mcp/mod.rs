@@ -484,6 +484,42 @@ mod sse_tests {
         );
     }
 
+    /// Pins current behaviour on the HTTP transport: a request carrying the
+    /// committed RISC Zero 3.1.0 Composite CGR receipt (317,202 bytes, about
+    /// 634 KB as hex) exceeds the same 65,536-byte body limit and is refused
+    /// before the handler. Composite receipts are not deliverable over MCP
+    /// at the current cap; raising it is a separate decision.
+    #[tokio::test]
+    async fn sse_message_refuses_composite_cgr_receipt_as_too_large() {
+        let router = test_router();
+        let path = format!(
+            "{}/../exo-cgr-prover/fixtures/cgr_identity_v3_1_composite_receipt.cbor",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let receipt = std::fs::read(&path).expect("Composite CGR receipt fixture");
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 9302,
+            "method": "tools/call",
+            "params": {
+                "name": "exochain_verify_cgr_proof",
+                "arguments": { "receipt_hex": hex::encode(receipt) },
+            },
+        })
+        .to_string();
+        assert!(body.len() > MAX_JSON_RPC_MESSAGE_BYTES);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/mcp/message")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {TEST_SSE_TOKEN}"))
+            .body(Body::from(body))
+            .unwrap();
+
+        let res = router.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
     #[tokio::test]
     async fn sse_message_rejects_oversized_body_before_handler() {
         let router = test_router();

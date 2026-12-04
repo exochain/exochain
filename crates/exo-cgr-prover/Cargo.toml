@@ -32,7 +32,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
-prove = ["dep:risc0-zkvm", "dep:exo-cgr-methods"]
+prove = ["dep:risc0-zkvm", "dep:exo-cgr-methods", "dep:sha2", "dep:serde_json"]
 
 [[bin]]
 name = "generate-cgr-receipt-fixture"
@@ -46,6 +46,9 @@ serde = { version = "=1.0.228", features = ["derive"] }
 ciborium = "=0.2.2"
 exo-cgr-methods = { package = "exochain-cgr-methods", path = "../exo-cgr-methods", optional = true }
 risc0-zkvm = { version = "=3.1.0", optional = true }
+# Fixture manifest only (SHA-256 digests and JSON); behind `prove`.
+sha2 = { version = "=0.10.9", optional = true }
+serde_json = { version = "=1.0.145", optional = true }
 
 [dev-dependencies]
 exo-proofs = { package = "exochain-proofs", path = "../exo-proofs", version = "=0.4.0" }
