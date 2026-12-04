@@ -129,7 +129,9 @@ expected_steps = [
   {"name" => "Install cargo-deny", "env" => {"CI_CARGO_RETRY_ATTEMPTS" => "1"}, "run" => install_run},
   {"name" => "Verify cargo-deny version", "run" => version_run},
   {"name" => "Check dependency policy", "env" => {"CARGO_NET_GIT_FETCH_WITH_CLI" => "false"}, "run" => check_run},
-  {"name" => "Workspace dependency exact pin guard", "run" => "bash tools/test_security_critical_dependencies_pinned.sh"}
+  {"name" => "Workspace dependency exact pin guard", "run" => "bash tools/test_security_critical_dependencies_pinned.sh"},
+  {"name" => "Advisory exception expiry boundary", "if" => "${{ !cancelled() }}",
+    "run" => "bash tools/test_audit_expiry_boundary.sh deny"}
 ]
 valid = lambda do |root|
   jobs = root.fetch("jobs")
@@ -162,6 +164,11 @@ mutations = [
   ->(x) { x["jobs"]["deny"]["steps"][4]["continue-on-error"] = "true" },
   ->(x) { x["jobs"]["deny"]["steps"][2]["if"] = "false" },
   ->(x) { x["jobs"]["deny"]["steps"].delete_at(5) },
+  ->(x) { x["jobs"]["deny"]["steps"].delete_at(6) },
+  ->(x) { x["jobs"]["deny"]["steps"][6].delete("if") },
+  ->(x) { x["jobs"]["deny"]["steps"][6]["run"] = "bash tools/test_audit_expiry_boundary.sh audit" },
+  ->(x) { x["jobs"]["deny"]["steps"][6]["run"] += " || true" },
+  ->(x) { x["jobs"]["deny"]["steps"][6]["continue-on-error"] = "true" },
   ->(x) { x["jobs"]["deny"]["steps"][4], x["jobs"]["deny"]["steps"][5] = x["jobs"]["deny"]["steps"][5], x["jobs"]["deny"]["steps"][4] },
   ->(x) { x["jobs"]["deny"]["steps"] << {"run" => "cargo deny check"} },
   ->(x) { x["jobs"]["all-gates"]["needs"] = [] },
@@ -176,6 +183,28 @@ puts "rejected #{mutations.length} Deny contract mutations"
 
 root = plain(Psych.parse_file(ARGV.fetch(0)).root)
 raise "current Deny job uses Docker action or differs from locked, fail-closed 0.19.2 contract" unless valid.call(root)
+audit_boundary = {"name" => "Advisory exception expiry boundary", "if" => "${{ !cancelled() }}",
+  "run" => "bash tools/test_audit_expiry_boundary.sh audit"}
+audit_ok = lambda do |steps|
+  steps.is_a?(Array) && steps.count { |step| step["name"] == audit_boundary["name"] } == 1 &&
+    steps.last == audit_boundary
+end
+raise "Audit job must end with the expiry boundary step" unless audit_ok.call(root.fetch("jobs").fetch("audit").fetch("steps"))
+audit_fixture = [{"run" => "cargo audit"}, audit_boundary]
+raise "valid Audit boundary fixture rejected" unless audit_ok.call(audit_fixture)
+[
+  ->(a) { a.pop },
+  ->(a) { a.last.delete("if") },
+  ->(a) { a.last["run"] = "bash tools/test_audit_expiry_boundary.sh deny" },
+  ->(a) { a.last["run"] += " || true" },
+  ->(a) { a.last["continue-on-error"] = "true" },
+  ->(a) { a << {"run" => "true"} }
+].each_with_index do |mutate, index|
+  altered = Marshal.load(Marshal.dump(audit_fixture))
+  mutate.call(altered)
+  raise "Audit boundary mutation #{index} accepted" if audit_ok.call(altered)
+end
+puts "rejected 6 Audit boundary mutations"
 
 directory = Dir.mktmpdir("exochain-ci-deny-shell-")
 raise "fixture directory must be absolute" unless directory.start_with?("/")
