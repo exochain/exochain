@@ -38,6 +38,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Align first-party Rust, npm and Python package versions at 0.4.0 without
   upgrading third-party dependencies. This entry does not claim publication.
 
+### Security
+
+- Adds a time-boxed exception for `RUSTSEC-2026-0620` (`curve25519-dalek`
+  `4.1.3` AVX-512 backend; no clean bump while `frost-ed25519` and
+  `frost-ristretto255` `3.0.0` pin the `4.x` line). Exception security owner
+  `tazmon95`; expires 2027-01-04, checked by `.cargo/audit-expiry.toml`. The
+  disposition record is
+  `docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md`.
+  `RUSTSEC-2026-0626` stays enforced. This does not claim the advisory is fixed
+  or authorize publication (#928).
+
 ## [0.3.1] - 2026-10-23
 
 Workspace, pins, locks, SDKs, WASM, LYNK, and protocol constants move from
