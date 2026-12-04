@@ -19,19 +19,25 @@
 fn main() {
     // Guest compile needs the rzup RISC-V toolchain. Default workspace
     // CI (build/test/clippy) must not require it. Rebuild the guest with
-    // RISC0_BUILD_GUEST=1 when regenerating receipts.
+    // RISC0_BUILD_GUEST=1 when regenerating receipts. Cargo must re-run this
+    // script when that switch flips, or a stale stub (empty ELF) or a stale
+    // guest build would be reused silently.
+    println!("cargo:rerun-if-env-changed=RISC0_BUILD_GUEST");
     if std::env::var("RISC0_BUILD_GUEST").ok().as_deref() == Some("1") {
         risc0_build::embed_methods();
         return;
     }
 
+    // Lightweight build: no guest ELF, and the image id is the reviewed
+    // candidate value published in exo-proofs, so this build and the node's
+    // verifier use the same 32 bytes.
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
     std::fs::write(
         format!("{out_dir}/methods.rs"),
         r#"
 pub const EXOCHAIN_CGR_GUEST_ELF: &[u8] = &[];
 pub const EXOCHAIN_CGR_GUEST_PATH: &str = "";
-pub const EXOCHAIN_CGR_GUEST_ID: [u32; 8] = [893841976, 2368770385, 1509043099, 1024983472, 1961237384, 2080506814, 4049918768, 1885929724];
+pub const EXOCHAIN_CGR_GUEST_ID: [u32; 8] = ::exo_proofs::cgr_guest_image::CGR_GUEST_IMAGE_ID_WORDS;
 "#,
     )
     .expect("write default methods.rs");

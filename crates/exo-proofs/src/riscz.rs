@@ -63,9 +63,10 @@ use crate::{
 
 /// Real, vendored RISC Zero Groth16 receipt verifier.
 ///
-/// See the module docs for the full verification contract and the standing
-/// prohibition on wiring this into [`crate::envelope::ProofEnvelope::verify`]
-/// or promoting the registry entry before external cryptographic review.
+/// See the module docs for the full verification contract.
+/// [`crate::envelope::ProofEnvelope::verify`] dispatches RISC Zero envelopes
+/// here; the standing prohibition is on promoting the VCG-001 registry entry
+/// out of `PendingExternalReview` before external cryptographic review.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Risc0Groth16Verifier;
 

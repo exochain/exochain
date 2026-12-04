@@ -581,6 +581,33 @@ impl CgrZkPublicInputs {
             trace_hash: hash_from_bytes(&inputs[3], "trace_hash")?,
         })
     }
+
+    /// The canonical CGR `ExecutionReceipt` envelope for these public inputs.
+    ///
+    /// This is the single field construction shared by the CGR producer
+    /// (`exo-cgr-prover`) and the CGR verification boundary (the node's
+    /// `exochain_verify_cgr_proof` handler), so the two cannot drift:
+    /// [`ProofStatementKind::ExecutionReceipt`], [`BackendId::RiscZero`],
+    /// version `1`, the four 32-byte public inputs in combinator, input,
+    /// output, trace order, `commitment_roots = [trace_hash]`, the supplied
+    /// trusted guest image id, and the supplied CGR trace-spec domain
+    /// separator.
+    #[must_use]
+    pub fn execution_receipt_envelope(
+        &self,
+        guest_image_id: &[u8],
+        domain_separator: &[u8],
+    ) -> ProofEnvelope {
+        ProofEnvelope {
+            statement_kind: ProofStatementKind::ExecutionReceipt,
+            backend_id: BackendId::RiscZero,
+            version: 1,
+            public_inputs: self.to_public_inputs(),
+            commitment_roots: vec![self.trace_hash],
+            verifier_key_or_image_id: guest_image_id.to_vec(),
+            domain_separator: domain_separator.to_vec(),
+        }
+    }
 }
 
 fn hash_from_bytes(bytes: &[u8], name: &str) -> Result<Hash256> {

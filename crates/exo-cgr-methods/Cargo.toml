@@ -30,8 +30,18 @@ publish = false
 name = "exo_cgr_methods"
 path = "src/lib.rs"
 
+[dependencies]
+# Reviewed CGR guest image id for the lightweight (no guest ELF) build.
+# Default features off: no RISC Zero verifier graph is needed here.
+exo-proofs = { package = "exochain-proofs", path = "../exo-proofs", version = "=0.4.0", default-features = false }
+
 [build-dependencies]
 risc0-build = "=3.0.7"
+
+[package.metadata.cargo-machete]
+# exo-proofs is used only by the build.rs-generated methods.rs (the reviewed
+# guest image id for the lightweight build), which machete does not scan.
+ignored = ["exo-proofs"]
 
 [package.metadata.risc0]
 methods = ["guest"]
