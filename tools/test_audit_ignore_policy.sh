@@ -27,6 +27,7 @@ elif [ "$#" -gt 0 ]; then
   exit 2
 fi
 
+bash tools/test_rustsec_0620_assumptions.sh
 audit_json=""
 tmp_dir=""
 if [ "$expiry_only" -eq 0 ]; then
@@ -160,6 +161,12 @@ def validate_expiry_policies(
 ) -> list[str]:
     errors: list[str] = []
 
+    for adv_id in sorted(REQUIRED_DISPOSITIONS):
+        if (adv_id in audit_ids or adv_id in deny_ids) and adv_id not in exceptions:
+            errors.append(
+                f"{adv_id} is ignored but has no rule in .cargo/audit-expiry.toml; "
+                "its exception must carry an expiry and a disposition record"
+            )
     for adv_id in sorted(collect_comment_declared_expiries(audit_text)):
         if adv_id not in exceptions:
             errors.append(
@@ -342,6 +349,18 @@ present_disposition_errs = validate_expiry_policies(
 )
 assert not present_disposition_errs, (
     f"self-test failed: an existing non-empty disposition file must pass, got {present_disposition_errs!r}"
+)
+unruled_errs = validate_expiry_policies(
+    {"RUSTSEC-2026-0620"},
+    {"RUSTSEC-2026-0620"},
+    [{"id": "RUSTSEC-2026-0620", "reason": "accepted"}],
+    '[advisories]\nignore = [\n  "RUSTSEC-2026-0620",\n]\n',
+    '[advisories]\nignore = [\n  { id = "RUSTSEC-2026-0620", reason = "accepted" },\n]\n',
+    {},
+    datetime.date(2026, 12, 4),
+)
+assert any("ignored but has no rule" in err for err in unruled_errs), (
+    f"self-test failed: an ignored 0620 without a rule must fail, got {unruled_errs!r}"
 )
 bad_tracking_errs = validate_expiry_policies(
     {"RUSTSEC-2026-0534"},

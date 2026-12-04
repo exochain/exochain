@@ -42,10 +42,14 @@ does not approve their own change.
 Enforcement. The expiry check runs in Gate 6 directly. Gate 7 runs it through
 `tools/test_security_critical_dependencies_pinned.sh`, which calls
 `test_audit_ignore_policy.sh --expiry-only`. `cargo-deny` itself has no expiry
-key. The check also fails if the `RUSTSEC-2026-0620` rule has no `disposition`
-field set to this record's path, or if the file is missing or empty, so the
-written record cannot be deleted while the ignore stays. Older exceptions keep
-the field optional.
+key. Each gate also has a hosted step, "Advisory exception expiry boundary",
+that runs `tools/test_audit_expiry_boundary.sh` for its path with the policy
+clock on the last allowed day (must pass) and the next day (must refuse,
+naming 0620). The steps use `if: ${{ !cancelled() }}`, so they run while 0626
+keeps the earlier steps red. The check also fails if the `RUSTSEC-2026-0620`
+rule has no `disposition` field set to this record's path, or if the file is
+missing or empty, so the written record cannot be deleted while the ignore
+stays. Older exceptions keep the field optional.
 
 Scope. This record covers `RUSTSEC-2026-0620` only. `RUSTSEC-2026-0626` (`snow`)
 is a separate finding with its own disposition. It is addressed separately by
@@ -159,33 +163,108 @@ would exclude the AVX-512 backend in builds that apply the override. Downstream
 builders control their own flags, so it would not close the third-party gap. It
 would also need to be set through `RUSTFLAGS` in CI and release, which override
 the `.cargo/config.toml` rustflags, and it has a verification performance cost
-that was not measured. A CI guard against any non-formatting nightly job was
-also not added. The owner chose the smaller change for a one-month exception.
-Reviewers may ask for either.
+that was not measured. A CI guard against any non-formatting nightly job is
+added, as described under "Invalidation before expiry". The owner chose not to
+force the override for a one-month exception. Reviewers may ask for it.
+
+## Invalidation before expiry
+
+The exception rests on two facts: the locks resolve `curve25519-dalek` to
+exactly the reviewed `4.1.3`, and every compiling build uses stable Rust with
+no backend selection. If either stops being true, the rationale above no longer
+covers the build and the exception does not stand, whatever the expiry date
+says.
+
+`tools/test_rustsec_0620_assumptions.sh` is a tripwire for honest drift: a
+fail-closed scan for the patterns below. It cannot stop deliberate obfuscation
+of a command, and PR review is the control for that. It runs while `RUSTSEC-2026-0620` is ignored or has an expiry rule, at
+the start of `tools/test_audit_ignore_policy.sh`, so Gate 6 and, through the pin
+guard, Gate 7 both run it. It fails when:
+
+- any committed `Cargo.lock` resolves `curve25519-dalek` to anything other than
+  exactly one instance with the reviewed `4.1.3` version, crates.io source and
+  checksum (a bump, a second instance, a changed source, or a new lock), or one
+  of the three reviewed locks (`Cargo.lock`, `fuzz/Cargo.lock`,
+  `crates/exo-cgr-methods/guest/Cargo.lock`) is missing;
+- `ci.yml` does not contain exactly one pinned `nightly-2026-09-21` formatter
+  toolchain line and one `cargo +nightly-2026-09-21 fmt --all -- --check` line
+  in the same job with no other `run:` or `uses:` step between them or after the
+  fmt command, or `nightly` appears
+  anywhere else in a workflow, any `Dockerfile*`, a `.cargo/config*` file or a
+  file anywhere under `tools/`. Four reviewed formatter and test-fixture files
+  under `tools/` are held to an exact reviewed count of nightly lines instead, and
+  any of those lines that runs `cargo`, `rustc` or `rustup` must be the fmt
+  check alone, not chained with another command. The guard script's own shell
+  prefix before its checker starts is scanned for compiler references;
+  any `rust-toolchain*` file is a failure;
+- a workflow `toolchain:` value is not a literal `1.x.y`, `stable` or the pinned
+  formatter, a `cargo +<toolchain>` selector is not a literal `1.x.y`, a workflow
+  uses `rustup default` or `rustup override`, a workflow sets `RUSTC`,
+  `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` or `RUSTUP_TOOLCHAIN` as a YAML key,
+  a workflow script assigns `RUSTC`, `RUSTC_WRAPPER` or `RUSTC_WORKSPACE_WRAPPER`
+  other than the reviewed release forms (`RUSTC="$rustc_path"` and empty
+  wrappers),
+  a literal `RUSTUP_TOOLCHAIN` or `RELEASE_TRUSTED_RUST_TOOLCHAIN` value in a
+  script is not a literal `1.x.y`, or a cargo config sets `rustc`, a wrapper or a
+  linker (including dotted and quoted keys and `[env]` entries); or
+- those files select the `curve25519_dalek_backend`, an AVX-512 feature, or a
+  native or explicit CPU target.
+
+When it fails, the owner re-reviews this record. The fix is to remove the cause
+or to approve a changed analysis on #928. Moving the expiry date does not
+satisfy it. A matching policy check fails if `RUSTSEC-2026-0620` is ignored
+without its expiry rule.
+
+Not guarded, so manual and covered by the weekly owner check below:
+
+- a nightly toolchain, `RUSTC` or `RUSTFLAGS` supplied from outside the
+  repository, such as runner, repository or organization settings,
+  `rustup override`, or a developer's environment, and toolchain or compiler
+  selection that the release workflow derives from variables at run time;
+- scripts outside `tools/`, job `container:` or service images, and third-party
+  or local builds;
+- the Docker recipes, which build without `--locked` and from a mutable base
+  image tag, so the lock scan does not prove what they resolve;
+- vendored or renamed copies of the dalek source that do not appear as a
+  `curve25519-dalek` lock entry;
+- the effective compiler, target and flags of any published artifact. That is
+  the provenance work on #928 and this record does not establish it.
 
 ## Exit criteria
 
 Exit means removing the ignore from `.cargo/audit.toml` and `deny.toml`, and the
-`[exceptions.RUSTSEC-2026-0620]` rule from `.cargo/audit-expiry.toml`. It
-happens when every dependent below allows a patched `curve25519-dalek`
-(`>=5.1.0`) and Gates 6 and 7 pass without the ignore: `frost-ed25519`,
-`frost-ristretto255`, `ed25519-dalek`, `x25519-dalek`, and `snow` (or its
-replacement). A `frost` release alone is not enough, because the current
-`ed25519-dalek`, `x25519-dalek` and `snow` also require the `4` line.
+`[exceptions.RUSTSEC-2026-0620]` rule from `.cargo/audit-expiry.toml`, and
+retiring the `tools/test_rustsec_0620_assumptions.sh` call in
+`tools/test_audit_ignore_policy.sh` together with the boundary steps in
+`ci.yml` and their contract in `tools/test_ci_supply_chain_hardening.sh`. It needs
+both of these, recorded on #928:
 
-Renewal is separate from exit. A renewal is the likely outcome at the 2026-12-28
-check unless upstream moves first. It keeps the ignore and needs a new written
-approval on #928 under the approval rule above, plus a reviewed change to the
-date in `.cargo/audit-expiry.toml`.
+1. The resolved graph rules out affected instances. Every `curve25519-dalek`
+   in every committed lockfile (a per-manifest inventory) and in
+   `cargo tree -i curve25519-dalek@<version> --target all -e all` for each
+   version found is outside `1.1.0` to `5.0.0`, meaning `>=5.1.0` or absent.
+   That needs `frost-ed25519`, `frost-ristretto255`, `ed25519-dalek`,
+   `x25519-dalek` and `snow` (or its replacement) to allow a patched release.
+2. Hosted Gates 6 and 7 pass on the exact candidate head with the ignore, the
+   expiry rule, the assumptions guard call and the boundary steps removed.
 
-If neither happens by 2027-01-04, the expiry check fails on 2027-01-05. The
-exception is not renewed silently.
+An upstream release being available is not exit evidence on its own.
+
+Renewal is separate from exit and is not part of this proposal. This record
+neither requests nor pre-approves one. At the 2026-12-28 check the owner
+decides whether to upgrade or to open a separate renewal request. A renewal
+needs its own written approval on #928 under the approval rule above, plus a
+reviewed change to the date in `.cargo/audit-expiry.toml`.
+
+If neither exit nor an approved renewal happens by 2027-01-04, the expiry check
+fails on 2027-01-05. The exception is not renewed silently.
 
 ## Monitoring
 
 The exception owner checks weekly, on Mondays, for: a new `frost-ed25519` or
-`frost-ristretto255` release, a change to the advisory, and the expiry being 10
-days away or less. The owner records the outcome on #928. The first check inside
+`frost-ristretto255` release, a change to the advisory, the expiry being 10
+days away or less, and the unguarded items listed under "Invalidation before
+expiry". The owner records the outcome on #928. The first check inside
 that window is Monday 2026-12-28. On that check the owner decides, with review
 time left, between the upgrade and a renewal request.
 
@@ -193,7 +272,10 @@ time left, between the upgrade and a renewal request.
 
 This exception does not authorize publication. Per #928, artifact provenance
 must be complete before any release, and the publication stop stays in place.
-Passing Gates 6 and 7 with this exception is not release evidence. Before
+Passing Gates 6 and 7 with this exception is not release evidence. Artifact
+provenance stays open on #928. Nothing here establishes the effective compiler
+or dependency of any published artifact, and this record does not narrow that
+item. Before
 release, #928 still requires, at least: a named provenance lead; the candidate
 digest, source commit and lockfile; the effective compiler, target and flags;
 signed provenance and artifact inspection; the reviewed security record;
@@ -217,3 +299,7 @@ Run on 2026-12-04 with `cargo-audit 0.22.2` (CI pins `0.22.1`), `cargo-deny
   is not a merged revision.
 - `EXOCHAIN_AUDIT_POLICY_TODAY=2027-01-04` passes and `2027-01-05` fails the
   expiry check.
+- Everything above is local. Hosted CI results for the exact head of the pull
+  request, including the boundary steps in Gates 6 and 7, will be linked on PR
+  #935 once both job logs exist for the tested revision. They are not part of
+  this record.
