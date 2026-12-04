@@ -16,8 +16,12 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE_TEST_JOBS = {
+    "test-debug": "cargo test --workspace",
+    "test-release": "cargo test --workspace --release",
+}
 INDEPENDENT_BUILD_JOBS = (
-    "test", "coverage", "sbom", "integration-tests", "integration-tests-db",
+    "coverage", "sbom", "integration-tests", "integration-tests-db",
     "consensus-integration", "state-sync-integration", "cross-platform",
     "zerodentity-coverage", "root-genesis-coverage", "root-genesis-portal-coverage",
     "unaudited-feature-matrix",
@@ -45,12 +49,31 @@ def workflow_policy(source):
     lynk = job(source, "lynk")
     candidate = job(source, "release-candidate")
     aggregate = job(source, "all-gates")
-    for name in INDEPENDENT_BUILD_JOBS:
+    for name in (*WORKSPACE_TEST_JOBS, *INDEPENDENT_BUILD_JOBS):
         require(not re.search(r"^    needs:", job(source, name), re.M),
                 f"independent {name} must not wait for another build")
-    for name in ("build", *INDEPENDENT_BUILD_JOBS):
+    for name in ("build", "test", *INDEPENDENT_BUILD_JOBS):
         require(re.search(rf"^      - {re.escape(name)}$", aggregate, re.M),
                 f"all-gates must still require {name}")
+    for name, command in WORKSPACE_TEST_JOBS.items():
+        block = job(source, name)
+        require(f"        run: {command}" in block.splitlines(),
+                f"{name} must run the full workspace test command")
+        require(not re.search(r"^\s+(?:if|continue-on-error):", block, re.M),
+                f"{name} must run and propagate failures")
+    test_gate = job(source, "test")
+    for line in (
+        '    name: "Gate 2 — Test"',
+        "    needs: [test-debug, test-release]",
+        "    if: ${{ always() }}",
+        "          DEBUG_RESULT: ${{ needs.test-debug.result }}",
+        "          RELEASE_RESULT: ${{ needs.test-release.result }}",
+        '          [[ "$DEBUG_RESULT" == success && "$RELEASE_RESULT" == success ]]',
+    ):
+        require(line in test_gate.splitlines(), f"missing workspace test gate contract: {line}")
+    require(re.findall(r"^ +if:.*$", test_gate, re.M) == ["    if: ${{ always() }}"]
+            and not re.search(r"^\s+continue-on-error:", test_gate, re.M),
+            "the workspace test gate must propagate failures")
     require(re.search(r"^    needs: build-wasm$", job(source, "test-bridge"), re.M),
             "bridge tests must wait for the WASM artifact")
     for block in (lynk, candidate):
@@ -89,10 +112,10 @@ class WorkflowTests(unittest.TestCase):
 
     def test_independent_scheduling_never_removes_required_gates_or_artifact_edges(self):
         source = (ROOT / ".github/workflows/ci.yml").read_text()
-        for name in INDEPENDENT_BUILD_JOBS:
+        for name in (*WORKSPACE_TEST_JOBS, *INDEPENDENT_BUILD_JOBS):
             with self.subTest(serialized_job=name), self.assertRaises(ValueError):
                 workflow_policy(source.replace(f"  {name}:\n", f"  {name}:\n    needs: build\n"))
-        for name in ("build", *INDEPENDENT_BUILD_JOBS):
+        for name in ("build", "test", *INDEPENDENT_BUILD_JOBS):
             with self.subTest(missing_gate=name), self.assertRaises(ValueError):
                 workflow_policy(source.replace(f"      - {name}\n", ""))
         with self.assertRaises(ValueError):
@@ -101,6 +124,12 @@ class WorkflowTests(unittest.TestCase):
     def test_removed_checks_cancellation_and_authority_are_rejected(self):
         source = (ROOT / ".github/workflows/ci.yml").read_text()
         mutations = [
+            ("    needs: [test-debug, test-release]", "    needs: [test-debug]"),
+            ("    if: ${{ always() }}", "    if: ${{ success() }}"),
+            ("      - name: Require both workspace test profiles to pass",
+             "      - name: Require both workspace test profiles to pass\n        if: false"),
+            ('"$DEBUG_RESULT" == success &&', '"$DEBUG_RESULT" == success ||'),
+            ("        run: cargo test --workspace --release", "        run: cargo test --workspace"),
             ("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "cancel-in-progress: true"),
             ("github.event.pull_request.number || github.run_id", "github.ref"),
             ("      - lynk\n", ""),
