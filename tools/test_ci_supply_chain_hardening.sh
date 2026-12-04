@@ -137,13 +137,13 @@ valid = lambda do |root|
   gate = jobs.fetch("all-gates")
   job == {"name" => "Gate 7 — Cargo Deny", "runs-on" => "ubuntu-latest",
     "timeout-minutes" => "30", "steps" => expected_steps} &&
-    gate.is_a?(Hash) && !gate.key?("if") && !gate.key?("continue-on-error") &&
+    gate.is_a?(Hash) && gate["if"] == '${{ always() }}' && !gate.key?("continue-on-error") &&
     gate["needs"].is_a?(Array) && gate["needs"].count("deny") == 1
 end
 
 fixture = {"jobs" => {"deny" => {"name" => "Gate 7 — Cargo Deny", "runs-on" => "ubuntu-latest",
   "timeout-minutes" => "30", "steps" => Marshal.load(Marshal.dump(expected_steps))},
-  "all-gates" => {"needs" => ["deny"]}}}
+  "all-gates" => {"needs" => ["deny"], "if" => '${{ always() }}'}}}
 raise "valid Deny fixture rejected" unless valid.call(fixture)
 mutations = [
   ->(x) { x["jobs"]["deny"].delete("timeout-minutes") },
@@ -165,7 +165,7 @@ mutations = [
   ->(x) { x["jobs"]["deny"]["steps"][4], x["jobs"]["deny"]["steps"][5] = x["jobs"]["deny"]["steps"][5], x["jobs"]["deny"]["steps"][4] },
   ->(x) { x["jobs"]["deny"]["steps"] << {"run" => "cargo deny check"} },
   ->(x) { x["jobs"]["all-gates"]["needs"] = [] },
-  ->(x) { x["jobs"]["all-gates"]["if"] = "always()" }
+  ->(x) { x["jobs"]["all-gates"].delete("if") }
 ]
 mutations.each_with_index do |mutate, index|
   altered = Marshal.load(Marshal.dump(fixture))
