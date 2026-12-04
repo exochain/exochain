@@ -132,11 +132,41 @@ assert_contains "$validator_prompt" "LLM judgment"
 
 overclaim_subject="EXOCHAIN"
 overclaim_predicate="never stores decryptable payload material"
+# This scan used `rg ... | grep ... || true`. That reports no match whenever
+# ripgrep does not complete, including exit 127 when ripgrep is not installed,
+# which is the case on the CI runner. Use `git grep` (git is already required
+# by this script; like ripgrep it reads tracked files only), check that every
+# expected root exists, and treat any exit status other than 0 (match) or
+# 1 (no match) as a failure. To drop a root, remove it from
+# overclaim_scan_roots on purpose.
+overclaim_scan_roots=(INTEGRATION.md docs crates packages tools)
+overclaim_scan_exclude="docs/superpowers/plans/2026-07-08-llm-usage-receipt-extensions.md"
+for root in "${overclaim_scan_roots[@]}"; do
+  [[ -e "$root" ]] || fail "expected scan root is missing: $root"
+done
+
+# overclaim_lines <git grep args...>: print lines that carry the predicate and
+# the subject. Fails when git grep itself does not complete.
+overclaim_lines() {
+  local hits status=0
+  hits=$(git grep -n -i -F -e "$overclaim_predicate" "$@") || status=$?
+  case "$status" in
+    0) printf '%s\n' "$hits" | grep -Ei -- "$overclaim_subject" || true ;;
+    1) ;;
+    *) fail "overclaim scan did not complete (git grep exit $status)" ;;
+  esac
+}
+
+# The scan must be able to fail: plant one overclaim line outside the
+# repository and require a match.
+overclaim_fixture_dir=$(mktemp -d)
+printf '%s\n' "${overclaim_subject} ${overclaim_predicate}." >"$overclaim_fixture_dir/claim.md"
+overclaim_fixture_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines --no-index -- .)
+rm -rf "$overclaim_fixture_dir"
+[[ -n "$overclaim_fixture_matches" ]] || fail "overclaim scan did not catch its fixture"
+
 overclaim_matches=$(
-  rg -n -i -F "$overclaim_predicate" \
-    INTEGRATION.md docs crates packages tools \
-    --glob '!docs/superpowers/plans/2026-07-08-llm-usage-receipt-extensions.md' \
-    | grep -Ei "$overclaim_subject" || true
+  overclaim_lines -- "${overclaim_scan_roots[@]}" ":(exclude)$overclaim_scan_exclude"
 )
 if [[ -n "$overclaim_matches" ]]; then
   fail "LLM usage custody docs must distinguish receipt minimization from DAG DB custody: $overclaim_matches"
