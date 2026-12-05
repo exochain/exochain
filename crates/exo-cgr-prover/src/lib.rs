@@ -100,8 +100,39 @@ pub fn prove_cgr_reduction_with_opts(
     input: &CombinatorInput,
     opts: &risc0_zkvm::ProverOpts,
 ) -> Result<CgrProof> {
+    prove_cgr_reduction_with_prover(combinator, input, opts, risc0_zkvm::default_prover)
+}
+
+/// Prove a CGR reduction through exactly the `r0vm` executable at `r0vm`,
+/// as an ipc [`risc0_zkvm::ExternalProver`].
+///
+/// Unlike [`prove_cgr_reduction_with_opts`], this does not let
+/// `default_prover()` pick an `r0vm` from `RISC0_SERVER_PATH`, the rzup
+/// installation or `PATH`: the fixture generator resolves one executable
+/// with [`resolve_r0vm_executable`], checks that it reports the reviewed
+/// release, and proves through that same file. The same development-mode and
+/// remote-prover refusals apply.
+#[cfg(feature = "prove")]
+pub fn prove_cgr_reduction_with_r0vm(
+    combinator: &Combinator,
+    input: &CombinatorInput,
+    opts: &risc0_zkvm::ProverOpts,
+    r0vm: &std::path::Path,
+) -> Result<CgrProof> {
+    prove_cgr_reduction_with_prover(combinator, input, opts, || {
+        std::rc::Rc::new(risc0_zkvm::ExternalProver::new("ipc", r0vm))
+    })
+}
+
+#[cfg(feature = "prove")]
+fn prove_cgr_reduction_with_prover(
+    combinator: &Combinator,
+    input: &CombinatorInput,
+    opts: &risc0_zkvm::ProverOpts,
+    make_prover: impl FnOnce() -> std::rc::Rc<dyn risc0_zkvm::Prover>,
+) -> Result<CgrProof> {
     use exo_cgr_methods::EXOCHAIN_CGR_GUEST_ELF;
-    use risc0_zkvm::{ExecutorEnv, default_prover};
+    use risc0_zkvm::ExecutorEnv;
 
     refuse_non_local_or_dev_proving()?;
     if opts.dev_mode() {
@@ -127,7 +158,7 @@ pub fn prove_cgr_reduction_with_opts(
         .build()
         .map_err(|err| ProofError::VerificationFailed(format!("executor env build: {err}")))?;
 
-    let prover = default_prover();
+    let prover = make_prover();
     let prover_name = prover.get_name();
     let prove_info = prover
         .prove_with_opts(env, EXOCHAIN_CGR_GUEST_ELF, opts)
@@ -242,14 +273,21 @@ pub fn require_reviewed_tool_version(tool: &str, reported: &str) -> Result<()> {
 /// Repository-relative directory the fixture generator writes into.
 pub const FIXTURES_DIR: &str = "crates/exo-cgr-prover/fixtures/";
 
-/// Tracked paths outside [`FIXTURES_DIR`] that `git status --porcelain=v1
-/// --untracked-files=no` reports as modified, staged, renamed or deleted.
-/// Both sides of a rename are reported.
+/// `git` arguments whose output [`source_changes_outside_fixtures`] parses:
+/// tracked changes plus every untracked file that is not ignored, listed
+/// file by file.
+pub const SOURCE_STATUS_GIT_ARGS: [&str; 3] = ["status", "--porcelain=v1", "--untracked-files=all"];
+
+/// Paths outside [`FIXTURES_DIR`] that `git status` with
+/// [`SOURCE_STATUS_GIT_ARGS`] reports: tracked paths that are modified,
+/// staged, renamed, copied or deleted, and untracked (`??`), non-ignored
+/// files. Both sides of a rename or copy are reported. Ignored (`!!`) entries,
+/// which only appear with `--ignored`, are not source changes and are skipped.
 #[must_use]
-pub fn tracked_changes_outside_fixtures(porcelain: &str) -> Vec<String> {
+pub fn source_changes_outside_fixtures(porcelain: &str) -> Vec<String> {
     porcelain
         .lines()
-        .filter(|line| !line.trim().is_empty())
+        .filter(|line| !line.trim().is_empty() && !line.starts_with("!! "))
         .flat_map(|line| {
             let paths = line.get(3..).unwrap_or(line);
             paths
@@ -259,6 +297,112 @@ pub fn tracked_changes_outside_fixtures(porcelain: &str) -> Vec<String> {
         })
         .filter(|path| !path.starts_with(FIXTURES_DIR))
         .collect()
+}
+
+/// Name of the RISC Zero proving server executable.
+pub const R0VM_EXECUTABLE: &str = "r0vm";
+
+/// Resolve the one `r0vm` executable the fixture generator checks and proves
+/// with.
+///
+/// `server_path` is `RISC0_SERVER_PATH` and `path_var` is `PATH`. A nonempty
+/// `RISC0_SERVER_PATH` wins and must name an existing file by absolute path:
+/// risc0-zkvm silently falls back to the rzup installation or `PATH` when it
+/// does not, so that case refuses here. Otherwise the first absolute `PATH`
+/// entry holding an `r0vm` file is used; empty and relative `PATH` entries
+/// are skipped so the result never depends on the working directory.
+/// `is_file` is the file-existence check (`Path::is_file` in the generator).
+pub fn resolve_r0vm_executable(
+    server_path: Option<&std::ffi::OsStr>,
+    path_var: Option<&std::ffi::OsStr>,
+    is_file: impl Fn(&std::path::Path) -> bool,
+) -> Result<std::path::PathBuf> {
+    if let Some(server_path) = server_path.filter(|value| !value.is_empty()) {
+        let path = std::path::PathBuf::from(server_path);
+        if !path.is_absolute() {
+            return Err(ProofError::InvalidProofFormat(format!(
+                "refusing to generate CGR fixtures: RISC0_SERVER_PATH={} is not an absolute path",
+                path.display()
+            )));
+        }
+        if !is_file(&path) {
+            return Err(ProofError::InvalidProofFormat(format!(
+                "refusing to generate CGR fixtures: RISC0_SERVER_PATH={} is not a file, and \
+                 risc0-zkvm would silently fall back to another r0vm",
+                path.display()
+            )));
+        }
+        return Ok(path);
+    }
+    let path_var = path_var.unwrap_or_default();
+    std::env::split_paths(path_var)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(R0VM_EXECUTABLE))
+        .find(|candidate| is_file(candidate))
+        .ok_or_else(|| {
+            ProofError::InvalidProofFormat(
+                "refusing to generate CGR fixtures: RISC0_SERVER_PATH is unset and no absolute \
+                 PATH entry holds an r0vm executable"
+                    .into(),
+            )
+        })
+}
+
+/// Refuse unless the `docker image inspect` output for the Groth16 prover
+/// `image` (a `repository:tag` reference) records its content digest and id.
+///
+/// `repo_digests` is `{{json .RepoDigests}}` and must list
+/// `<repository>@sha256:<64 lowercase hex>`; `image_id` is `{{.Id}}` and must
+/// be `sha256:<64 lowercase hex>`. Returns both trimmed, as the manifest
+/// records them. A manifest for a Groth16 receipt is never written without
+/// them.
+pub fn require_groth16_prover_image_record(
+    image: &str,
+    repo_digests: &str,
+    image_id: &str,
+) -> Result<(String, String)> {
+    let is_sha256 = |value: &str| {
+        value.strip_prefix("sha256:").is_some_and(|hex| {
+            hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+    };
+    let repository = match image.rsplit_once(':') {
+        Some((repository, tag)) if !tag.contains('/') => repository,
+        _ => image,
+    };
+    let repo_digests = repo_digests.trim();
+    let listed = repo_digests
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .map(|inner| {
+            inner
+                .split(',')
+                .map(|entry| entry.trim().trim_matches('"'))
+                .any(|entry| {
+                    entry
+                        .strip_prefix(repository)
+                        .and_then(|rest| rest.strip_prefix('@'))
+                        .is_some_and(is_sha256)
+                })
+        })
+        .unwrap_or(false);
+    if !listed {
+        return Err(ProofError::InvalidProofFormat(format!(
+            "refusing to write the CGR fixture manifest: the Groth16 prover image {image} has no \
+             {repository}@sha256 repo digest (docker reported {repo_digests:?})"
+        )));
+    }
+    let image_id = image_id.trim();
+    if !is_sha256(image_id) {
+        return Err(ProofError::InvalidProofFormat(format!(
+            "refusing to write the CGR fixture manifest: the Groth16 prover image {image} id \
+             {image_id:?} is not a sha256 digest"
+        )));
+    }
+    Ok((repo_digests.to_owned(), image_id.to_owned()))
 }
 
 /// Lowercase hex of a 32-byte value.
@@ -362,26 +506,194 @@ mod tests {
 
     #[test]
     fn only_fixture_changes_are_allowed_in_the_source_tree() {
-        assert!(tracked_changes_outside_fixtures("").is_empty());
+        assert!(source_changes_outside_fixtures("").is_empty());
         assert!(
-            tracked_changes_outside_fixtures(
+            source_changes_outside_fixtures(
                 " M crates/exo-cgr-prover/fixtures/cgr_receipt_fixtures_v3_1.json\n\
                  A  crates/exo-cgr-prover/fixtures/new.cbor\n"
             )
             .is_empty()
         );
         assert_eq!(
-            tracked_changes_outside_fixtures(
+            source_changes_outside_fixtures(
                 " M crates/exo-cgr-prover/fixtures/a.cbor\n M Cargo.lock\nD  crates/exo-proofs/src/riscz.rs\n"
             ),
             vec!["Cargo.lock", "crates/exo-proofs/src/riscz.rs"]
         );
         assert_eq!(
-            tracked_changes_outside_fixtures(
+            source_changes_outside_fixtures(
                 "R  crates/exo-cgr-prover/src/lib.rs -> crates/exo-cgr-prover/fixtures/lib.rs\n"
             ),
             vec!["crates/exo-cgr-prover/src/lib.rs"]
         );
+    }
+
+    #[test]
+    fn source_status_lists_untracked_files_individually() {
+        assert_eq!(
+            SOURCE_STATUS_GIT_ARGS,
+            ["status", "--porcelain=v1", "--untracked-files=all"]
+        );
+    }
+
+    #[test]
+    fn untracked_files_outside_fixtures_are_refused() {
+        // Untracked files inside the fixtures directory are the generator's
+        // own output and are allowed.
+        assert!(
+            source_changes_outside_fixtures(
+                "?? crates/exo-cgr-prover/fixtures/cgr_identity_v3_1_groth16_receipt.cbor\n"
+            )
+            .is_empty()
+        );
+        // An untracked build input, such as a cargo config, is refused.
+        assert_eq!(
+            source_changes_outside_fixtures(
+                "?? .cargo/config.toml\n?? crates/exo-cgr-prover/fixtures/new.cbor\n\
+                 ?? crates/exo-cgr-prover/target/release/build/x\n"
+            ),
+            vec![
+                ".cargo/config.toml",
+                "crates/exo-cgr-prover/target/release/build/x"
+            ]
+        );
+        // Mixed tracked and untracked changes are all reported, in order.
+        assert_eq!(
+            source_changes_outside_fixtures(" M Cargo.lock\n?? crates/exo-proofs/src/extra.rs\n"),
+            vec!["Cargo.lock", "crates/exo-proofs/src/extra.rs"]
+        );
+        // A path that only shares the directory's prefix is outside it.
+        assert_eq!(
+            source_changes_outside_fixtures("?? crates/exo-cgr-prover/fixtures-old/a.cbor\n"),
+            vec!["crates/exo-cgr-prover/fixtures-old/a.cbor"]
+        );
+        // Ignored entries (only listed with --ignored) are not source changes.
+        assert!(source_changes_outside_fixtures("!! target/debug/build\n").is_empty());
+    }
+
+    #[test]
+    fn renames_report_whichever_side_is_outside_fixtures() {
+        assert_eq!(
+            source_changes_outside_fixtures(
+                "R  crates/exo-cgr-prover/fixtures/a.cbor -> crates/exo-proofs/tests/a.cbor\n"
+            ),
+            vec!["crates/exo-proofs/tests/a.cbor"]
+        );
+        assert_eq!(
+            source_changes_outside_fixtures("RM README.md -> docs/README.md\n"),
+            vec!["README.md", "docs/README.md"]
+        );
+        assert!(
+            source_changes_outside_fixtures(
+                "R  crates/exo-cgr-prover/fixtures/a.cbor -> crates/exo-cgr-prover/fixtures/b.cbor\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn r0vm_resolution_uses_one_absolute_executable() {
+        use std::{
+            ffi::OsStr,
+            path::{Path, PathBuf},
+        };
+        let files = [
+            "/opt/risc0/r0vm",
+            "/home/u/.cargo/bin/r0vm",
+            "/usr/local/bin/r0vm",
+        ];
+        let is_file = |path: &Path| files.iter().any(|file| Path::new(file) == path);
+        let path_var = OsStr::new("relative/bin:/home/u/.cargo/bin:/usr/local/bin");
+
+        // RISC0_SERVER_PATH wins over PATH.
+        assert_eq!(
+            resolve_r0vm_executable(Some(OsStr::new("/opt/risc0/r0vm")), Some(path_var), is_file)
+                .unwrap(),
+            PathBuf::from("/opt/risc0/r0vm")
+        );
+        // Unset or empty RISC0_SERVER_PATH: first absolute PATH entry with r0vm.
+        for server_path in [None, Some(OsStr::new(""))] {
+            assert_eq!(
+                resolve_r0vm_executable(server_path, Some(path_var), is_file).unwrap(),
+                PathBuf::from("/home/u/.cargo/bin/r0vm")
+            );
+        }
+        // Relative and empty PATH entries are skipped, even when they would match.
+        let relative_first = |path: &Path| path == Path::new("bin/r0vm") || is_file(path);
+        assert_eq!(
+            resolve_r0vm_executable(
+                None,
+                Some(OsStr::new("bin::/usr/local/bin")),
+                relative_first
+            )
+            .unwrap(),
+            PathBuf::from("/usr/local/bin/r0vm")
+        );
+        // A RISC0_SERVER_PATH that risc0-zkvm would silently skip refuses.
+        for bad in ["/opt/risc0/missing-r0vm", "r0vm", "./r0vm"] {
+            let err = resolve_r0vm_executable(Some(OsStr::new(bad)), Some(path_var), is_file)
+                .unwrap_err();
+            assert!(
+                format!("{err}").contains("RISC0_SERVER_PATH"),
+                "{bad}: {err}"
+            );
+        }
+        // No r0vm anywhere refuses.
+        for path_var in [
+            None,
+            Some(OsStr::new("")),
+            Some(OsStr::new("/bin:/usr/bin")),
+        ] {
+            let err = resolve_r0vm_executable(None, path_var, is_file).unwrap_err();
+            assert!(format!("{err}").contains("r0vm"), "{err}");
+        }
+    }
+
+    #[test]
+    fn groth16_prover_image_digest_and_id_are_required() {
+        const IMAGE: &str = "risczero/risc0-groth16-prover:v2026-10-20.1";
+        const DIGESTS: &str = "[\"risczero/risc0-groth16-prover@sha256:\
+                               e8c2068fb34bbc41447255aa980a89cbb7d6e5a80c0d66041264431f2a955e47\"]";
+        const ID: &str = "sha256:e8c2068fb34bbc41447255aa980a89cbb7d6e5a80c0d66041264431f2a955e47";
+
+        let (digests, id) =
+            require_groth16_prover_image_record(IMAGE, &format!("{DIGESTS}\n"), &format!("{ID}\n"))
+                .unwrap();
+        assert_eq!(digests, DIGESTS);
+        assert_eq!(id, ID);
+        // A second registry digest beside the expected one is fine.
+        let two = DIGESTS.replace('[', "[\"mirror.example/risc0@sha256:00\",");
+        assert!(require_groth16_prover_image_record(IMAGE, &two, ID).is_ok());
+
+        for (digests, id) in [
+            ("unavailable: No such file or directory", ID),
+            ("unavailable (exit Some(1)): Error: No such image", ID),
+            ("[]", ID),
+            ("null", ID),
+            ("", ID),
+            (
+                "[\"risczero/other@sha256:e8c2068fb34bbc41447255aa980a89cbb7d6e5a80c0d66041264431f2a955e47\"]",
+                ID,
+            ),
+            ("[\"risczero/risc0-groth16-prover@sha256:e8c2068f\"]", ID),
+            (
+                "[\"risczero/risc0-groth16-prover@sha256:E8C2068FB34BBC41447255AA980A89CBB7D6E5A80C0D66041264431F2A955E47\"]",
+                ID,
+            ),
+            (DIGESTS, "unavailable: No such file or directory"),
+            (DIGESTS, ""),
+            (
+                DIGESTS,
+                "e8c2068fb34bbc41447255aa980a89cbb7d6e5a80c0d66041264431f2a955e47",
+            ),
+            (DIGESTS, "sha256:e8c2068f"),
+        ] {
+            let err = require_groth16_prover_image_record(IMAGE, digests, id).unwrap_err();
+            assert!(
+                format!("{err}").contains("Groth16 prover image"),
+                "{digests} / {id}: {err}"
+            );
+        }
     }
 
     #[cfg(feature = "prove")]

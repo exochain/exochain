@@ -75,9 +75,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Groth16 setup `v2026-10-20.1` and prover image digest, guest image id, and
   the verification key record: the locked verifier's Groth16 verifying-key
   and verifier-parameters digests and the circuit versions). The generator
-  refuses tools other than `r0vm` and `cargo-risczero` 3.1.0 and tracked
-  source changes outside the fixtures directory, and records the source git
-  tree, which survives commit re-signing. The pre-upgrade receipt is kept only
+  refuses tools other than `r0vm` and `cargo-risczero` 3.1.0 (checking and
+  proving with one resolved `r0vm`), tracked changes or untracked files
+  outside the fixtures directory, and a missing Groth16 prover image digest,
+  and records the source git tree, which survives commit re-signing. The pre-upgrade receipt is kept only
   to prove it is rejected. `accepts_a_genuinely_valid_groth16_receipt` now
   runs in CI. This does not change VCG-001's pending external review status.
 - Known limitation: a Composite CGR receipt (about 317 KB, about 634 KB as

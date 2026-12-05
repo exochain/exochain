@@ -18,10 +18,11 @@
 //! reduction, one Composite and one Groth16, plus a manifest.
 //!
 //! Run from the repository root on the proving runner, from a clean target
-//! directory:
+//! directory outside the checkout (an in-tree `crates/exo-cgr-prover/target`
+//! is an untracked path and the generator refuses it):
 //!
 //! ```text
-//! RISC0_BUILD_GUEST=1 cargo run --locked \
+//! CARGO_TARGET_DIR=/tmp/cgr-fixture-target RISC0_BUILD_GUEST=1 cargo run --locked \
 //!   --manifest-path crates/exo-cgr-prover/Cargo.toml \
 //!   --features prove --bin generate-cgr-receipt-fixture
 //! ```
@@ -32,20 +33,31 @@
 //! checked, and verified through the shipping `ProofEnvelope::verify` path
 //! before it is written.
 //!
-//! The generator refuses to run unless `r0vm --version` and
-//! `cargo risczero --version` report the reviewed 3.1.0 release, and unless
-//! the git worktree has no tracked modification outside
-//! `crates/exo-cgr-prover/fixtures/`. The manifest records `source.tree`
-//! (`git rev-parse HEAD^{tree}`), which identifies the exact source and
-//! survives re-signing, beside the informational `source.commit`.
+//! The generator resolves one `r0vm` executable (`RISC0_SERVER_PATH` if set,
+//! otherwise `r0vm` from `PATH`, as an absolute path), refuses unless that
+//! exact file and `cargo risczero` report the reviewed 3.1.0 release, logs
+//! the executable's path and version, and proves through that same file. It
+//! also refuses unless the git worktree has no tracked modification and no
+//! untracked, non-ignored file outside `crates/exo-cgr-prover/fixtures/`.
+//! The manifest records `source.tree` (`git rev-parse HEAD^{tree}`), which
+//! identifies the exact source and survives re-signing, beside the
+//! informational `source.commit`. When a Groth16 receipt is generated, the
+//! Groth16 prover image's repo digest and id are required; the manifest is
+//! never written without them.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use std::{fs, path::Path, process::Command};
+use std::{
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use exo_cgr_prover::{
-    CgrProof, REVIEWED_RISC0_TOOL_VERSIONS, hex32, prove_cgr_reduction_with_opts,
-    require_reviewed_tool_version, tracked_changes_outside_fixtures,
+    CgrProof, REVIEWED_RISC0_TOOL_VERSIONS, SOURCE_STATUS_GIT_ARGS, hex32,
+    prove_cgr_reduction_with_r0vm, require_groth16_prover_image_record,
+    require_reviewed_tool_version, resolve_r0vm_executable, source_changes_outside_fixtures,
 };
 use exo_gatekeeper::{Combinator, CombinatorInput};
 use exo_proofs::{cgr_guest_image::CGR_GUEST_IMAGE_ID, envelope::ProofEnvelope};
@@ -138,11 +150,18 @@ fn command_output(program: &str, args: &[&str]) -> String {
 
 /// Run a command whose output decides whether the generator may proceed;
 /// any failure to run it, or a nonzero exit, refuses.
-fn required_output(program: &str, args: &[&str]) -> String {
+fn required_output(program: impl AsRef<OsStr>, args: &[&str]) -> String {
+    let program = program.as_ref();
     let out = Command::new(program)
         .args(args)
         .output()
-        .unwrap_or_else(|err| panic!("refusing to generate fixtures: cannot run {program}: {err}"));
+        .unwrap_or_else(|err| {
+            panic!(
+                "refusing to generate fixtures: cannot run {}: {err}",
+                program.to_string_lossy()
+            )
+        });
+    let program = program.to_string_lossy();
     assert!(
         out.status.success(),
         "refusing to generate fixtures: {program} {args:?} exited {:?}: {}",
@@ -179,25 +198,47 @@ fn locked_versions(lock: &str) -> Value {
     Value::Object(versions)
 }
 
-/// Refuse unless the source tree is clean outside the fixtures directory.
+/// Resolve the one `r0vm` executable to check and prove with, and refuse
+/// unless that exact file reports the reviewed release. Returns its
+/// canonical absolute path and the reported version.
+fn resolve_reviewed_r0vm() -> (PathBuf, String) {
+    let resolved = resolve_r0vm_executable(
+        std::env::var_os("RISC0_SERVER_PATH").as_deref(),
+        std::env::var_os("PATH").as_deref(),
+        Path::is_file,
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    let r0vm = fs::canonicalize(&resolved).unwrap_or_else(|err| {
+        panic!(
+            "refusing to generate fixtures: cannot resolve {}: {err}",
+            resolved.display()
+        )
+    });
+    let reported = required_output(&r0vm, &["--version"]);
+    require_reviewed_tool_version("r0vm", &reported)
+        .unwrap_or_else(|err| panic!("{err} (executable {})", r0vm.display()));
+    let reported = reported.trim().to_owned();
+    eprintln!(
+        "r0vm: proving with {} (resolved from {}), which reports {reported}",
+        r0vm.display(),
+        resolved.display()
+    );
+    (r0vm, reported)
+}
+
+/// Refuse unless the source tree is clean outside the fixtures directory:
+/// no tracked modification and no untracked, non-ignored file.
 /// Returns `(commit, tree)` of `HEAD`.
 fn require_clean_source(repo_root: &str) -> (String, String) {
-    let porcelain = required_output(
-        "git",
-        &[
-            "-C",
-            repo_root,
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=no",
-        ],
-    );
-    let dirty = tracked_changes_outside_fixtures(&porcelain);
+    let mut args = vec!["-C", repo_root];
+    args.extend(SOURCE_STATUS_GIT_ARGS);
+    let porcelain = required_output("git", &args);
+    let dirty = source_changes_outside_fixtures(&porcelain);
     assert!(
         dirty.is_empty(),
-        "refusing to generate fixtures with tracked modifications outside \
+        "refusing to generate fixtures with tracked modifications or untracked files outside \
          crates/exo-cgr-prover/fixtures/: {dirty:?}; generate from a clean checkout of the \
-         reviewed commit"
+         reviewed commit, with CARGO_TARGET_DIR outside the checkout"
     );
     let commit = required_output("git", &["-C", repo_root, "rev-parse", "HEAD"])
         .trim()
@@ -284,10 +325,12 @@ fn main() {
     fs::create_dir_all(&out_dir).expect("create fixtures dir");
 
     // Refuse before proving: reviewed tools only, clean source tree only.
+    // The r0vm that is version-checked is the exact executable proving uses.
+    let (r0vm, r0vm_version) = resolve_reviewed_r0vm();
     let mut tool_versions = serde_json::Map::new();
     for (tool, _) in REVIEWED_RISC0_TOOL_VERSIONS {
         let reported = match tool {
-            "r0vm" => required_output("r0vm", &["--version"]),
+            "r0vm" => r0vm_version.clone(),
             _ => required_output("cargo", &["risczero", "--version"]),
         };
         require_reviewed_tool_version(tool, &reported).unwrap_or_else(|err| panic!("{err}"));
@@ -314,13 +357,45 @@ fn main() {
             "proving CGR Identity reduction as a {} receipt",
             format.name()
         );
-        let proof = prove_cgr_reduction_with_opts(&combinator, &input, &format.opts())
+        let proof = prove_cgr_reduction_with_r0vm(&combinator, &input, &format.opts(), &r0vm)
             .unwrap_or_else(|err| panic!("prove {} receipt: {err}", format.name()));
         let expected = expected_envelope.get_or_insert_with(|| proof.envelope.clone());
         check_proof(format, &proof, expected);
         proofs.push((format, proof));
     }
     let envelope = expected_envelope.expect("at least one proof");
+
+    // A Groth16 receipt's manifest must name the shrink-wrap prover image by
+    // content: require its repo digest and id before writing anything.
+    let groth16_prover_image = proofs
+        .iter()
+        .any(|(format, _)| matches!(format, Format::Groth16))
+        .then(|| {
+            let repo_digests = required_output(
+                "docker",
+                &[
+                    "image",
+                    "inspect",
+                    "--format",
+                    "{{json .RepoDigests}}",
+                    GROTH16_PROVER_IMAGE,
+                ],
+            );
+            let image_id = required_output(
+                "docker",
+                &[
+                    "image",
+                    "inspect",
+                    "--format",
+                    "{{.Id}}",
+                    GROTH16_PROVER_IMAGE,
+                ],
+            );
+            require_groth16_prover_image_record(GROTH16_PROVER_IMAGE, &repo_digests, &image_id)
+                .unwrap_or_else(|err| panic!("{err}"))
+        });
+    let (groth16_repo_digests, groth16_image_id) =
+        groth16_prover_image.expect("the generator always produces a Groth16 receipt");
 
     let image_id_hex = hex32(&CGR_GUEST_IMAGE_ID);
     fs::write(out_dir.join(IMAGE_ID_FILE), format!("{image_id_hex}\n")).expect("write image id");
@@ -447,14 +522,8 @@ fn main() {
             "setup_id": GROTH16_SETUP_ID,
             "shrink_wrap": "docker (no CUDA on the proving host)",
             "prover_image": GROTH16_PROVER_IMAGE,
-            "prover_image_repo_digests": command_output(
-                "docker",
-                &["image", "inspect", "--format", "{{json .RepoDigests}}", GROTH16_PROVER_IMAGE],
-            ),
-            "prover_image_id": command_output(
-                "docker",
-                &["image", "inspect", "--format", "{{.Id}}", GROTH16_PROVER_IMAGE],
-            ),
+            "prover_image_repo_digests": groth16_repo_digests,
+            "prover_image_id": groth16_image_id,
         },
         "note": "Fresh proof bytes vary between runs; the guest image id, statement, envelope and verified outcome must not.",
     });
