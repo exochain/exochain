@@ -289,7 +289,6 @@ REVIEWED_RISC0 = {
     "risc0-zkvm-platform": "2.2.3",
     "risc0-zkos-v1compat": "2.2.3",
     "risc0-build": "3.0.7",
-    "risc0-sys": "1.5.1",
 }
 RISC0_PROVING_ONLY = ("risc0-build", "bonsai-sdk")
 
@@ -327,6 +326,10 @@ for by_name, required, expected_failures in (
     ({"risc0-zkos-v1compat": ["2.2.2"]}, (), 1),
     ({"risc0-unreviewed-component": ["1.0.0"]}, (), 1),
     ({"risc0-zkvm": ["3.1.0"], "risc0-circuit-bigint": ["4.1.0"]}, (), 1),
+    # risc0-sys resolves in no reviewed lock (proving runs through the ipc
+    # r0vm), so it is deliberately absent from the table: any copy fails.
+    ({"risc0-sys": ["1.5.1"]}, (), 1),
+    ({"risc0-zkvm": ["3.1.0"], "risc0-sys": ["1.5.0"]}, ("risc0-zkvm",), 1),
     ({}, ("risc0-zkvm",), 1),
     ({}, (), 0),
 ):
