@@ -18,7 +18,8 @@
 //! verifier: the regenerated RISC Zero 3.1.0 Composite and Groth16 fixtures
 //! must verify for the reviewed guest and journal, and the pre-upgrade
 //! receipt, a wrong guest, a mismatched journal or CGR context, a
-//! development receipt and malformed bytes must each be rejected.
+//! development receipt, malformed bytes and trailing bytes after a valid
+//! receipt must each be rejected.
 
 #![cfg(feature = "risc0-verifier")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -27,6 +28,7 @@ use exo_core::types::Hash256;
 use exo_proofs::{
     cgr_guest_image::CGR_GUEST_IMAGE_ID,
     envelope::{BackendId, CgrZkPublicInputs, ProofEnvelope, ProofStatementKind},
+    error::ProofError,
 };
 use risc0_zkvm::{
     CompositeReceiptVerifierParameters, Digest, FakeReceipt, Groth16ReceiptVerifierParameters,
@@ -411,5 +413,40 @@ fn rejects_malformed_receipt_bytes() {
             envelope.verify(&bytes).is_err(),
             "{name} receipt bytes accepted"
         );
+    }
+}
+
+/// The decoder must consume the whole input: the exact committed bytes
+/// verify, and the same receipt followed by anything (a single byte, a
+/// complete CBOR item, or a second copy of the receipt) is refused with a
+/// normal deserialization error, never a panic.
+#[test]
+fn rejects_trailing_bytes_after_a_valid_receipt() {
+    let envelope = envelope_fixture(ENVELOPE);
+    for file in [COMPOSITE, GROTH16] {
+        let exact = fixture(file);
+        assert!(
+            envelope.verify(&exact).expect("exact receipt bytes verify"),
+            "{file}: exact receipt bytes did not verify"
+        );
+        let mut trailers: Vec<(&str, Vec<u8>)> = vec![
+            ("zero byte", vec![0x00]),
+            ("break byte", vec![0xFF]),
+            ("CBOR null", vec![0xF6]),
+        ];
+        if file == GROTH16 {
+            trailers.push(("second receipt", exact.clone()));
+        }
+        for (name, trailer) in trailers {
+            let mut bytes = exact.clone();
+            bytes.extend_from_slice(&trailer);
+            match envelope.verify(&bytes) {
+                Err(ProofError::DeserializationError(reason)) => assert!(
+                    reason.contains(&format!("{} trailing byte(s)", trailer.len())),
+                    "{file} + {name}: unexpected reason {reason}"
+                ),
+                other => panic!("{file} + {name}: trailing bytes not refused: {other:?}"),
+            }
+        }
     }
 }

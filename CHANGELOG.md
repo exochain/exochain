@@ -81,6 +81,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and records the source git tree, which survives commit re-signing. The pre-upgrade receipt is kept only
   to prove it is rejected. `accepts_a_genuinely_valid_groth16_receipt` now
   runs in CI. This does not change VCG-001's pending external review status.
+- The RISC Zero receipt decoder now requires the whole input to be one
+  canonical-CBOR receipt: any bytes after it are refused with a
+  deserialization error.
 - Known limitation: a Composite CGR receipt (about 317 KB, about 634 KB as
   hex) exceeds the unchanged 65,536-byte MCP JSON-RPC message cap, so
   Composite receipts are not deliverable to `exochain_verify_cgr_proof` over

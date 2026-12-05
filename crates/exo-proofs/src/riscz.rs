@@ -81,12 +81,22 @@ impl RiscZeroReceiptVerifier for Risc0Groth16Verifier {
         // Uses ciborium (this crate's canonical wire format elsewhere) rather
         // than bincode/postcard: those codecs live behind risc0-zkvm's
         // `client`/`prove` features, which this verifier-only vendoring
-        // deliberately does not enable.
-        let receipt: Receipt = ciborium::from_reader(receipt_bytes).map_err(|err| {
+        // deliberately does not enable. The decoder reads from a cursor that
+        // must be fully consumed: bytes after the one encoded Receipt are a
+        // framing error, refused rather than silently ignored.
+        let mut unread = receipt_bytes;
+        let receipt: Receipt = ciborium::from_reader(&mut unread).map_err(|err| {
             ProofError::DeserializationError(format!(
                 "failed to decode receipt_bytes as a canonical-CBOR risc0 Receipt: {err}"
             ))
         })?;
+        if !unread.is_empty() {
+            return Err(ProofError::DeserializationError(format!(
+                "receipt_bytes carry {} trailing byte(s) after the canonical-CBOR risc0 \
+                 Receipt; exactly one encoded receipt is accepted",
+                unread.len()
+            )));
+        }
 
         // Step 2: parse the image id / verifier key bytes into a risc0 Digest
         // (32 bytes, fixed width). Any other length is rejected.
