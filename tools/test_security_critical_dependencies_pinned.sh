@@ -238,6 +238,7 @@ for lock_path in (
     Path("fuzz/Cargo.lock"),
     Path("livesafe/Cargo.lock"),
     Path("crates/exo-cgr-methods/guest/Cargo.lock"),
+    Path("crates/exo-cgr-prover/Cargo.lock"),
 ):
     with lock_path.open("rb") as lock_file:
         locked = tomllib.load(lock_file)
@@ -267,6 +268,136 @@ for lock_path in (
             file=sys.stderr,
         )
         sys.exit(1)
+
+# RISC Zero 3.1.0 remediation: every resolved copy of a reviewed RISC Zero
+# component, in every lock that can resolve one, must be the reviewed
+# version. The root workspace is not the only resolution: the zkVM guest and
+# the standalone CGR fixture generator are excluded workspaces with their own
+# locks, and fuzz/ and livesafe/ are checked so a RISC Zero copy cannot
+# appear there unreviewed. Affected releases (risc0-zkvm 3.0.5,
+# risc0-circuit-recursion 4.0.4, risc0-groth16 3.0.4, and every older or
+# yanked stack) fail here, and this script runs in the CI Deny job.
+REVIEWED_RISC0 = {
+    "risc0-zkvm": "3.1.0",
+    "risc0-circuit-rv32im": "4.1.0",
+    "risc0-circuit-recursion": "4.1.0",
+    "risc0-circuit-keccak": "4.1.0",
+    "risc0-zkp": "3.0.6",
+    "risc0-binfmt": "3.0.6",
+    "risc0-groth16": "3.0.6",
+    "risc0-core": "3.0.2",
+    "risc0-zkvm-platform": "2.2.3",
+    "risc0-zkos-v1compat": "2.2.3",
+    "risc0-build": "3.0.7",
+}
+RISC0_PROVING_ONLY = ("risc0-build", "bonsai-sdk")
+
+def risc0_lock_violations(lock_path, by_name, required):
+    violations = []
+    # Any resolved risc0-* package outside the reviewed table fails: a new
+    # RISC Zero crate entering a lock must be reviewed and added here first.
+    for name in sorted(by_name):
+        if name.startswith("risc0-") and name not in REVIEWED_RISC0:
+            violations.append(
+                f"{lock_path}: {name} {by_name[name]} is not a reviewed RISC Zero component"
+            )
+    for name, reviewed in sorted(REVIEWED_RISC0.items()):
+        for version in by_name.get(name, []):
+            if version != reviewed:
+                violations.append(
+                    f"{lock_path}: {name} {version} is not the reviewed {reviewed}"
+                )
+    for name in required:
+        if not by_name.get(name):
+            violations.append(f"{lock_path}: {name} must resolve (reviewed {REVIEWED_RISC0[name]})")
+    return violations
+
+for by_name, required, expected_failures in (
+    ({"risc0-zkvm": ["3.1.0"], "risc0-groth16": ["3.0.6"]}, ("risc0-zkvm",), 0),
+    ({"risc0-zkvm": ["3.0.5"]}, ("risc0-zkvm",), 1),
+    ({"risc0-circuit-recursion": ["4.0.4"]}, (), 1),
+    ({"risc0-groth16": ["3.0.4"]}, (), 1),
+    ({"risc0-zkp": ["3.0.4"], "risc0-binfmt": ["3.0.5"]}, (), 2),
+    ({"risc0-zkvm": ["3.1.0", "3.0.5"]}, (), 1),
+    ({"risc0-build": ["3.0.5"]}, (), 1),
+    ({"risc0-core": ["3.0.2"], "risc0-zkvm-platform": ["2.2.3"], "risc0-zkos-v1compat": ["2.2.3"]}, (), 0),
+    ({"risc0-core": ["3.0.1"]}, (), 1),
+    ({"risc0-zkvm-platform": ["2.2.2"]}, (), 1),
+    ({"risc0-zkos-v1compat": ["2.2.2"]}, (), 1),
+    ({"risc0-unreviewed-component": ["1.0.0"]}, (), 1),
+    ({"risc0-zkvm": ["3.1.0"], "risc0-circuit-bigint": ["4.1.0"]}, (), 1),
+    # risc0-sys resolves in no reviewed lock (proving runs through the ipc
+    # r0vm), so it is deliberately absent from the table: any copy fails.
+    ({"risc0-sys": ["1.5.1"]}, (), 1),
+    ({"risc0-zkvm": ["3.1.0"], "risc0-sys": ["1.5.0"]}, ("risc0-zkvm",), 1),
+    ({}, ("risc0-zkvm",), 1),
+    ({}, (), 0),
+):
+    found = risc0_lock_violations("fixture", by_name, required)
+    if len(found) != expected_failures:
+        raise SystemExit(f"RISC Zero lock policy fixture failed for {by_name}: {found}")
+
+risc0_locks = (
+    # (lock, components that must resolve, proving-only crates allowed)
+    (Path("Cargo.lock"), ("risc0-zkvm", "risc0-groth16"), False),
+    (Path("crates/exo-cgr-methods/guest/Cargo.lock"), ("risc0-zkvm",), False),
+    (Path("crates/exo-cgr-prover/Cargo.lock"), ("risc0-zkvm", "risc0-build", "risc0-groth16"), True),
+    (Path("fuzz/Cargo.lock"), (), False),
+    (Path("livesafe/Cargo.lock"), (), False),
+)
+risc0_violations = []
+for lock_path, required, proving_allowed in risc0_locks:
+    with lock_path.open("rb") as lock_file:
+        locked = tomllib.load(lock_file)
+    by_name = {}
+    for package in locked["package"]:
+        by_name.setdefault(package["name"], []).append(package["version"])
+    risc0_violations.extend(risc0_lock_violations(lock_path, by_name, required))
+    if not proving_allowed:
+        for name in RISC0_PROVING_ONLY:
+            if by_name.get(name):
+                risc0_violations.append(
+                    f"{lock_path}: proving-only crate {name} {by_name[name]} must not resolve "
+                    "outside the standalone CGR fixture generator"
+                )
+if risc0_violations:
+    print("RISC Zero components must stay on the reviewed 3.1.0 stack:", file=sys.stderr)
+    for violation in risc0_violations:
+        print(f"  - {violation}", file=sys.stderr)
+    sys.exit(1)
+
+def risc0_manifest_dep(path, table, name):
+    with open(path, "rb") as handle:
+        spec = tomllib.load(handle).get(table, {}).get(name)
+    if spec is None:
+        raise SystemExit(f"{path}: missing [{table}].{name}")
+    return {"version": spec} if isinstance(spec, str) else spec
+
+host = risc0_manifest_dep("crates/exo-proofs/Cargo.toml", "dependencies", "risc0-zkvm")
+if (
+    host.get("version") != "=3.1.0"
+    or host.get("default-features") is not False
+    or sorted(host.get("features", [])) != ["disable-dev-mode", "std"]
+    or host.get("optional") is not True
+):
+    raise SystemExit(
+        "crates/exo-proofs: host verifier risc0-zkvm must be =3.1.0, optional, "
+        f"default-features = false, features = [std, disable-dev-mode]; found {host}"
+    )
+for path, table, name, version in (
+    ("crates/exo-cgr-prover/Cargo.toml", "dependencies", "risc0-zkvm", "=3.1.0"),
+    ("crates/exo-cgr-methods/guest/Cargo.toml", "dependencies", "risc0-zkvm", "=3.1.0"),
+    ("crates/exo-cgr-methods/Cargo.toml", "build-dependencies", "risc0-build", "=3.0.7"),
+):
+    spec = risc0_manifest_dep(path, table, name)
+    if spec.get("version") != version:
+        raise SystemExit(f"{path}: {name} must be pinned to {version}; found {spec}")
+prover = risc0_manifest_dep("crates/exo-cgr-prover/Cargo.toml", "dependencies", "risc0-zkvm")
+if prover.get("optional") is not True:
+    raise SystemExit("crates/exo-cgr-prover: risc0-zkvm must stay behind the opt-in prove feature")
+guest = risc0_manifest_dep("crates/exo-cgr-methods/guest/Cargo.toml", "dependencies", "risc0-zkvm")
+if guest.get("default-features") is not False or guest.get("features") != ["std"]:
+    raise SystemExit("crates/exo-cgr-methods/guest: risc0-zkvm feature isolation changed")
 
 # Ask Cargo to resolve workspace inheritance in the published package
 # contracts. A root lockfile alone cannot constrain downstream consumers.

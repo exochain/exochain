@@ -1370,6 +1370,96 @@ mod tests {
         assert_eq!(error.message, "parse error: invalid JSON-RPC request");
     }
 
+    /// `tools/call exochain_verify_cgr_proof` for the committed CGR Identity
+    /// fixture statement, with valid constitutional context, carrying the
+    /// named RISC Zero 3.1.0 receipt fixture and the reviewed envelope.
+    fn verify_cgr_proof_fixture_message(receipt_fixture: &str) -> String {
+        let fixture = |name: &str| {
+            let path = format!(
+                "{}/../exo-cgr-prover/fixtures/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            std::fs::read(&path).unwrap_or_else(|err| panic!("missing CGR fixture {path}: {err}"))
+        };
+        let envelope: exo_proofs::envelope::ProofEnvelope =
+            ciborium::from_reader(fixture("cgr_identity_v3_1_envelope.cbor").as_slice())
+                .expect("decode envelope fixture");
+        let combinator = exo_gatekeeper::Combinator::Identity;
+        let input = exo_gatekeeper::CombinatorInput::new().with("k", "v");
+        let (_output, trace) = exo_gatekeeper::reduce_with_trace(&combinator, &input).unwrap();
+        let arguments = serde_json::json!({
+            "proof_hash": trace.trace_hash.to_string(),
+            "invariants_checked": [],
+            "verified_at_ms": 1_700_000_000_002_u64,
+            "combinator": combinator,
+            "input": input,
+            "trace": trace,
+            "envelope": envelope,
+            "receipt_hex": hex::encode(fixture(receipt_fixture)),
+        });
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 9301,
+            "method": "tools/call",
+            "params": tool_call_params("exochain_verify_cgr_proof", arguments)
+        })
+        .to_string()
+    }
+
+    /// Through the MCP message handler (the stdio path; the HTTP transport
+    /// applies the same cap): a Groth16 CGR receipt request fits the
+    /// 65,536-byte JSON-RPC cap, passes the constitutional middleware and
+    /// verifies end to end.
+    #[test]
+    fn handler_tools_call_verify_cgr_proof_delivers_and_verifies_groth16_fixture() {
+        let server = test_server();
+        let msg = verify_cgr_proof_fixture_message("cgr_identity_v3_1_groth16_receipt.cbor");
+        assert!(
+            msg.len() <= MAX_JSON_RPC_MESSAGE_BYTES,
+            "Groth16 request is {} bytes",
+            msg.len()
+        );
+
+        let response = server.handle_message(&msg).unwrap();
+        let parsed: JsonRpcResponse = serde_json::from_str(&response).unwrap();
+        assert!(parsed.error.is_none(), "{response}");
+        let result = parsed.result.expect("tool result");
+        assert!(
+            result.get("is_error").is_none() || result["is_error"] == false,
+            "{result}"
+        );
+        let text = result["content"][0]["text"].as_str().expect("text content");
+        let verified: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(verified["replay_ok"], true);
+        assert_eq!(verified["risc0_ok"], true);
+    }
+
+    /// Pins current behaviour: a Composite CGR receipt request exceeds the
+    /// 65,536-byte JSON-RPC cap and is refused as too large before parsing,
+    /// so Composite receipts are not deliverable over MCP at the current
+    /// cap. Raising the cap is a separate decision.
+    #[test]
+    fn handler_tools_call_verify_cgr_proof_refuses_composite_fixture_as_too_large() {
+        let server = test_server();
+        let msg = verify_cgr_proof_fixture_message("cgr_identity_v3_1_composite_receipt.cbor");
+        assert!(
+            msg.len() > MAX_JSON_RPC_MESSAGE_BYTES,
+            "Composite request is {} bytes",
+            msg.len()
+        );
+
+        let response = server.handle_message(&msg).unwrap();
+        let parsed: JsonRpcResponse = serde_json::from_str(&response).unwrap();
+        assert!(parsed.result.is_none(), "{response}");
+        let error = parsed.error.expect("oversized request must fail");
+        assert_eq!(error.code, INVALID_REQUEST);
+        assert_eq!(error.message, "request too large");
+        assert!(
+            mcp_audit_snapshot(&server).is_empty(),
+            "an oversized request must be refused before any tool dispatch"
+        );
+    }
+
     #[test]
     fn handler_rejects_oversized_json_rpc_message_before_parsing() {
         let server = test_server();
