@@ -242,24 +242,24 @@ pub fn default_registry() -> Vec<BackendDescriptor> {
 // RiscZero verifier-integration seam (VCG-001b)
 // ---------------------------------------------------------------------------
 
-/// Integration seam for the audited RISC Zero receipt verifier.
+/// Integration seam for the RISC Zero receipt verifier.
 ///
 /// Ratified decision D1 (2026-07-02, `GAP-REGISTRY.md` VCG-001) selects RISC
 /// Zero as the production backend family, with Groth16 wrapping for receipt
 /// compression, server-side-only proving, and a verifier that "stays small,
-/// in-workspace, and pinned, and carries the external audit budget." That
-/// audit has not happened yet, and the `risc0-zkvm` crate itself is not a
-/// workspace dependency — vendoring it is precisely the reviewed-dependency
-/// supply-chain event D1 defers until review lands.
+/// in-workspace, and pinned, and carries the external audit budget." The
+/// pinned `risc0-zkvm` verifier is vendored behind the default
+/// `risc0-verifier` feature, but its external audit has not happened yet,
+/// so the registry entry stays `PendingExternalReview` (VCG-001).
 ///
-/// This trait exists so that event has exactly one, small, localized
-/// plug-in point: **this is where the audited risc0 `Receipt::verify` (or
-/// equivalent image-id-bound verification) call goes.** Implementing this
-/// trait against the real `risc0-zkvm` verifier — and swapping
-/// [`ProofEnvelope::verify`]'s `BackendId::RiscZero` arm to call it instead
-/// of failing closed — is the entire VCG-001c (or later) green-stage change.
-/// Until then, [`FailClosedRiscZeroVerifier`] is the only implementation,
-/// and it never returns `Ok(true)`.
+/// With the default `risc0-verifier` feature, [`ProofEnvelope::verify`]'s
+/// `BackendId::RiscZero` arm calls `crate::riscz::Risc0Groth16Verifier`
+/// through this trait, so a receipt that verifies against the envelope's
+/// image id and binding digest returns `Ok(true)`. Without the feature the
+/// arm calls no verifier and refuses with
+/// `Err(ProofError::VerificationFailed)`. [`FailClosedRiscZeroVerifier`] is
+/// a second, fail-closed implementation that `verify` does not use; it
+/// never returns `Ok(true)`.
 pub trait RiscZeroReceiptVerifier {
     /// Verifies a RISC Zero execution receipt against the given image id (or
     /// verifier key bytes) and the envelope's journal-binding digest.
@@ -293,18 +293,18 @@ pub trait RiscZeroReceiptVerifier {
     ) -> Result<bool>;
 }
 
-/// Fail-closed default [`RiscZeroReceiptVerifier`]: refuses every receipt.
+/// Fail-closed [`RiscZeroReceiptVerifier`]: refuses every receipt.
 ///
-/// This is the only [`RiscZeroReceiptVerifier`] implementation in this
-/// crate today. It exists so [`ProofEnvelope::verify`] has a concrete seam
-/// to call for `BackendId::RiscZero` rather than inlining the refusal —
-/// swapping this type out for one backed by the audited `risc0-zkvm`
-/// verifier (once external cryptographic review lands) is the intended,
-/// localized future change. It must never be changed to return `Ok(true)`
-/// without that review having actually happened; doing so would be exactly
-/// the false soundness claim ratified decision D1 and the VCG-001b
-/// anti-overclaim regression locks (`tests/riscz_verifier_scaffold.rs`)
-/// exist to prevent.
+/// [`ProofEnvelope::verify`] does not use this type: with the default
+/// `risc0-verifier` feature its `BackendId::RiscZero` arm calls
+/// `crate::riscz::Risc0Groth16Verifier`, and without the feature it refuses
+/// with `Err(ProofError::VerificationFailed)` without calling any verifier.
+/// This type remains a public implementation that refuses closed for any
+/// caller that needs one. It must never be changed to return `Ok(true)`;
+/// doing so would be exactly the false soundness claim ratified decision D1
+/// and the VCG-001b anti-overclaim regression locks
+/// (`tests/riscz_verifier_scaffold.rs`) exist to prevent. The registry entry
+/// stays `PendingExternalReview` (VCG-001).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FailClosedRiscZeroVerifier;
 
