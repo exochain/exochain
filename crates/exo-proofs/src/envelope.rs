@@ -451,10 +451,10 @@ impl ProofEnvelope {
 
     /// Runs the RISC Zero seam against `verifier`, threading the serialized
     /// `receipt_bytes` (objective O-1.2) and binding the full envelope context
-    /// via [`Self::binding_digest`] (objective O-1.1). Production
-    /// [`Self::verify`] passes [`FailClosedRiscZeroVerifier`]; tests inject a
-    /// spy to assert the receipt bytes and the binding digest actually reach
-    /// the verifier.
+    /// via [`Self::binding_digest`] (objective O-1.1). With the default
+    /// `risc0-verifier` feature, [`Self::verify`] passes the host verifier
+    /// `crate::riscz::Risc0Groth16Verifier`; tests inject a spy to assert the
+    /// receipt bytes and the binding digest actually reach the verifier.
     fn verify_riscz(
         &self,
         receipt_bytes: &[u8],
@@ -473,22 +473,22 @@ impl ProofEnvelope {
     ///
     /// `receipt_bytes` are the serialized risc0 `Receipt`/proof bytes to check
     /// (objective O-1.2). They are threaded down to the
-    /// [`RiscZeroReceiptVerifier`] seam for the [`BackendId::RiscZero`] arm so
-    /// the future audited verifier can decode and check them; the
-    /// [`FailClosedRiscZeroVerifier`] default ignores them and still refuses.
+    /// [`RiscZeroReceiptVerifier`] seam for the [`BackendId::RiscZero`] arm,
+    /// where the host verifier decodes and checks them (or the arm refuses
+    /// outright when the `risc0-verifier` feature is disabled).
     /// The `UnauditedBlake3Standin` and `Unknown` arms never inspect
     /// `receipt_bytes` — for them it is simply an unused parameter — so passing
     /// any value (including `&[]`) cannot change their fail-closed outcomes.
     ///
-    /// No backend has a working, externally-reviewed verifier wired yet:
-    /// the unaudited blake3 stand-in is feature-gated and still a fail-closed
-    /// stub even when opted into (VCG-001a), and the RISC Zero seam
-    /// (VCG-001b, ratified decision D1) is wired but pending external
-    /// cryptographic review (see [`RiscZeroReceiptVerifier`]). Fail-closed:
-    /// **every** backend currently registered returns a typed error here —
-    /// there is no verifier wired for any backend at this stage. This is a
-    /// deliberate success-shaped surface trap avoidance: `verify()` must
-    /// never report `Ok(true)` unless it actually verified something.
+    /// No backend has an externally-reviewed verifier yet: the unaudited
+    /// blake3 stand-in is feature-gated and still a fail-closed stub even when
+    /// opted into (VCG-001a). The RISC Zero arm (VCG-001b, ratified decision
+    /// D1) runs the vendored risc0 verifier when `risc0-verifier` is enabled,
+    /// but that verify path is still pending external cryptographic review
+    /// and the VCG-001 registry entry stays `PendingExternalReview`. This is
+    /// a deliberate success-shaped surface trap avoidance: `verify()` must
+    /// never report `Ok(true)` unless a receipt actually verified against the
+    /// envelope's image id and binding digest.
     ///
     /// Behavior:
     /// - Unknown/unregistered backend id → `Err(ProofError::InvalidProofFormat)`
@@ -501,13 +501,13 @@ impl ProofEnvelope {
     ///   wired for this backend yet — construction/wrapping of an envelope
     ///   for this backend is feature-gated as above, but *verification* is
     ///   not implemented at all.
-    /// - [`BackendId::RiscZero`] → always refuses with
-    ///   `Err(ProofError::VerificationFailed)` via
-    ///   [`FailClosedRiscZeroVerifier`], independent of the
-    ///   `unaudited-pedagogical-proofs` feature flag (that flag only gates
-    ///   this crate's own blake3 stand-in, not the RiscZero seam). The
-    ///   refusal reason names pending external review, not a missing
-    ///   feature opt-in.
+    /// - [`BackendId::RiscZero`] → with the default `risc0-verifier` feature,
+    ///   calls `crate::riscz::Risc0Groth16Verifier` (via the private seam
+    ///   above) and returns its result; without that feature, refuses with
+    ///   `Err(ProofError::VerificationFailed)`. Either way this is independent
+    ///   of the `unaudited-pedagogical-proofs` flag (that flag only gates this
+    ///   crate's own blake3 stand-in), and it does not promote VCG-001 out of
+    ///   `PendingExternalReview`.
     pub fn verify(&self, receipt_bytes: &[u8]) -> Result<bool> {
         self.validate_backend()?;
 

@@ -485,7 +485,7 @@ mod sse_tests {
     }
 
     /// Pins current behaviour on the HTTP transport: a request carrying the
-    /// committed RISC Zero 3.1.0 Composite CGR receipt (317,202 bytes, about
+    /// committed RISC Zero 3.1.0 Composite CGR receipt (about 317 KB, about
     /// 634 KB as hex) exceeds the same 65,536-byte body limit and is refused
     /// before the handler. Composite receipts are not deliverable over MCP
     /// at the current cap; raising it is a separate decision.
