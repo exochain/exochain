@@ -39,7 +39,10 @@ The sealed instrument is one file. It contains, in this order:
 6. the readiness facts, each with a dated observation (section 4.3), and the
    applicability map (section 3.2);
 7. the reference projects (`PROTOCOL.md`, section 8.3);
-8. the prompt self-check result (section 2.4).
+8. the banned-term list (section 2.2, rule 3), the result of the
+   instrument author's own banned-term search, labelled as not the human
+   check, and a statement that the human self-check (section 2.4) is a
+   separate signed attestation.
 
 The file is UTF-8 with LF line endings. Each prompt and follow-up turn is
 written in full on one line, between a line `BEGIN <ID>` and a line
@@ -96,8 +99,25 @@ closing request is word-for-word identical across prompts.
 ### 2.4 Prompt self-check
 
 Before the freeze, a person who did not write the prompts checks each one
-against section 2.2 and signs the result in the sealed instrument. A plain
-case-insensitive text search for every banned term is part of that check.
+against section 2.2. A plain case-insensitive text search for every banned
+term is part of that check.
+
+The checker records the result in a separate attestation, not in the sealed
+instrument, so the instrument's bytes and hash do not change after it is
+written. The attestation states:
+
+1. the instrument's SHA-256 and byte length;
+2. the SHA-256 of the `RUBRIC.md` file the prompts were checked against,
+   and the commit it was read at;
+3. the result, `PASS` or `FAIL`, and for a `FAIL` the prompt IDs and the
+   rule in section 2.2 each one broke, without quoting the prompts;
+4. the checker's name and the date (UTC).
+
+The checker signs the attestation with a detached SSH or GPG signature. The
+attestation contains no prompt text, expected source or banned term, so it
+can be published at the freeze. The freeze record (`PROTOCOL.md`, section
+5.3) names the checker and gives the attestation's SHA-256. A `FAIL` means a
+new instrument version and a new check.
 
 ### 2.5 Arm A prompts
 
