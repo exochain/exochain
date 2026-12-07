@@ -219,9 +219,27 @@ maintainer review on #907 asks for.
    - the post-merge waiting period (section 8.2);
    - the reproduction subset or audit sample size (section 9);
    - the operator, scorer, reviewer, custodians and instrument author;
+   - the prompt self-checker, the fingerprint of the key they signed with,
+     and the SHA-256 of their attestation (`RUBRIC.md` section 2.4);
    - the #906 README author, and the confirmation in section 5.4;
    - the exposure probe result;
    - where results will be published (section 12).
+
+   The owner signs this record only after a custodian has verified the prompt
+   self-check attestation:
+   - its detached signature verifies against the checker's key, and that key
+     was confirmed independently of the attestation, for example from the
+     public keys the checker's GitHub account publishes;
+   - the instrument SHA-256 and byte length in it equal the values confirmed
+     in step 2, and the `RUBRIC.md` SHA-256 and commit in it are the
+     revision this freeze binds;
+   - its result is `PASS`.
+
+   A missing or unverifiable signature, any mismatched value, or a `FAIL`
+   means the record is not signed and no baseline run starts. Both
+   custodians keep the attestation and its signature and hand them to the
+   reviewer with the sealed file at the reveal (section 5.5). Neither holds
+   prompt text, so neither is sealed content.
 5. The owner posts a comment on issue #907 with the instrument SHA-256 and the
    freeze commit's SHA. GitHub's comment timestamp is the time anchor. The
    comment must not be edited afterwards; an edit shows in its history and
@@ -267,6 +285,12 @@ length.
   values in `freeze-v1.md` and the freeze comment.
 - The freeze commit is signed or tagged, and the freeze comment is unedited,
   names that commit, and is earlier than the first run in both phases.
+- The prompt self-check attestation's SHA-256 equals the value in
+  `freeze-v1.md`. Its detached signature verifies against the checker's key,
+  confirmed independently of the attestation and matching the fingerprint in
+  `freeze-v1.md`. The instrument SHA-256, byte length and `RUBRIC.md`
+  revision it names equal those bound in `freeze-v1.md`, and its result is
+  `PASS`. If any of this fails, no run in either phase is valid.
 - Every run record carries that same hash in `instrument_sha256`.
 - Each record's `prompt_sha256` matches the revealed file, computed as
   `RUBRIC.md` section 1 defines.
