@@ -225,8 +225,10 @@ maintainer review on #907 asks for.
    - the exposure probe result;
    - where results will be published (section 12).
 
-   The owner signs this record only after a custodian has verified the prompt
-   self-check attestation:
+   The owner signs this record only after a custodian other than the checker
+   has verified the prompt self-check attestation. The record names that
+   custodian. They check the signature and the bound values below; they do
+   not repeat the prompt assessment:
    - its detached signature verifies against the checker's key, and that key
      was confirmed independently of the attestation, for example from the
      public keys the checker's GitHub account publishes;
@@ -236,7 +238,8 @@ maintainer review on #907 asks for.
    - its result is `PASS`.
 
    A missing or unverifiable signature, any mismatched value, or a `FAIL`
-   means the record is not signed and no baseline run starts. Both
+   means the record is not signed and no baseline run starts. So does a
+   setup in which the checker is the only custodian able to verify. Both
    custodians keep the attestation and its signature and hand them to the
    reviewer with the sealed file at the reveal (section 5.5). Neither holds
    prompt text, so neither is sealed content.
