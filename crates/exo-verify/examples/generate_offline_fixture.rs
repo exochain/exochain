@@ -423,10 +423,10 @@ fn main() -> Result<()> {
     };
     let verified = verify_receipt_bundle(&bundle, &trust)?;
     assert!(verified.human_approval_present_unverified);
-    assert_ne!(
-        verified.subject_declared_time,
-        verified.action_evidence_existed_by
-    );
+    let upper_bound = verified
+        .action_evidence_existed_by
+        .ok_or("fixture timestamp must provide an upper bound from its requested accuracy")?;
+    assert_ne!(verified.subject_declared_time, upper_bound);
 
     fs::create_dir_all(out_dir.join("tsa"))?;
     let write_json = |name: &str, value: &dyn erased::Json| -> Result<()> {

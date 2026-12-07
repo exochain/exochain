@@ -16,11 +16,16 @@
 
 //! Offline verification of the committed fixture bundle.
 //!
-//! The fixture is embedded at compile time, so these tests open no files
-//! and no sockets: verification depends only on the bundle and the trust
-//! inputs.
+//! Most tests use fixtures embedded at compile time. The CLI test reads the
+//! checked-in rotation pack and temporary trust files. No test opens sockets.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use exo_core::{Did, Hash256, PublicKey, Timestamp, crypto::KeyPair};
@@ -38,6 +43,8 @@ const SUBJECT_SIGNED_BYTES: &[u8] =
     include_bytes!("../fixtures/offline-bundle/subject-signed-bytes.cbor");
 const TIMESTAMP_TOKEN_DER: &[u8] =
     include_bytes!("../fixtures/offline-bundle/rfc3161-timestamp-token.der");
+const ROTATION_ALLOW_JSON: &str = include_str!("../docs/rotation-review/receipt-bundle.json");
+const ROTATION_DENY_JSON: &str = include_str!("../docs/rotation-review/deny-receipt-bundle.json");
 
 fn fixture() -> (ReceiptBundle, TrustInputs) {
     (
@@ -63,7 +70,10 @@ fn fixture_verifies_all_four_properties_offline() {
     );
     assert_eq!(
         verified.action_evidence_existed_by,
-        Timestamp::new(bundle.receipt.created_at.physical_ms + 1_000, 0)
+        Some(Timestamp::new(
+            bundle.receipt.created_at.physical_ms + 1_000,
+            0
+        ))
     );
     assert_eq!(verified.tsa_gen_time, "20261118050055Z");
     let accuracy = verified.tsa_accuracy.unwrap();
@@ -72,7 +82,7 @@ fn fixture_verifies_all_four_properties_offline() {
         (1, 0, 0)
     );
     assert_ne!(
-        verified.subject_declared_time,
+        Some(verified.subject_declared_time),
         verified.action_evidence_existed_by
     );
     assert!(verified.human_approval_present_unverified);
@@ -796,9 +806,8 @@ fn checkpoint_mismatch_can_have_equal_tree_sizes() {
     );
 }
 
-#[test]
-fn rotation_review_pack_verifies_both_signed_outcomes() {
-    let mut trust = TrustInputs {
+fn rotation_review_trust() -> TrustInputs {
+    TrustInputs {
         key_bundle: serde_json::from_str(include_str!("../docs/rotation-review/key-bundle.json"))
             .unwrap(),
         tsa: serde_json::from_str(include_str!("../docs/rotation-review/tsa-trust.json")).unwrap(),
@@ -809,21 +818,30 @@ fn rotation_review_pack_verifies_both_signed_outcomes() {
             ))
             .unwrap(),
         ),
-    };
+    }
+}
+
+#[test]
+fn rotation_review_pack_verifies_both_signed_outcomes() {
+    let mut trust = rotation_review_trust();
     let checkpoint: ReceiptTreeHead =
         serde_json::from_str(include_str!("../docs/rotation-review/checkpoint-a.json")).unwrap();
     let later: ReceiptTreeHead =
         serde_json::from_str(include_str!("../docs/rotation-review/checkpoint-b.json")).unwrap();
-    for (json, decision, index) in [
+    for (json, decision, index, gen_time, bound) in [
         (
-            include_str!("../docs/rotation-review/receipt-bundle.json"),
+            ROTATION_ALLOW_JSON,
             exo_avc::AvcDecision::Allow,
             1,
+            "20261202170736.564972Z",
+            Some(Timestamp::new(1_796_231_257_800, 0)),
         ),
         (
-            include_str!("../docs/rotation-review/deny-receipt-bundle.json"),
+            ROTATION_DENY_JSON,
             exo_avc::AvcDecision::Deny,
             2,
+            "20261202170736.625007Z",
+            None,
         ),
     ] {
         let bundle = decode_json(json).unwrap();
@@ -832,6 +850,9 @@ fn rotation_review_pack_verifies_both_signed_outcomes() {
         assert_eq!(verified.decision, decision);
         assert_eq!(verified.leaf_index, index);
         assert_eq!(verified.tree_size, 4);
+        assert_eq!(verified.tsa_gen_time, gen_time);
+        assert_eq!(verified.action_evidence_existed_by, bound);
+        assert_eq!(verified.tsa_accuracy.is_some(), bound.is_some());
         assert_eq!(
             verified.inclusion,
             InclusionVerification::HistoricalInclusion
@@ -852,10 +873,96 @@ fn rotation_review_pack_verifies_both_signed_outcomes() {
     }
 }
 
-/// The command-line verifier's own decoding, compiled from its source.
+/// The command-line verifier, compiled from its source.
 #[allow(dead_code)]
 #[path = "../examples/verify_bundle.rs"]
 mod verify_bundle_cli;
+
+#[test]
+fn cli_reports_upper_bound_only_when_accuracy_is_declared() {
+    struct TrustDir(PathBuf);
+
+    impl Drop for TrustDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let temp_dir = std::env::temp_dir();
+    let trust_dir = (0..)
+        .find_map(|index| {
+            let path = temp_dir.join(format!("verify-bundle-{}-{index}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => Some(TrustDir(path)),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => None,
+                Err(error) => panic!("cannot create temporary trust directory: {error}"),
+            }
+        })
+        .unwrap();
+
+    let trust_path = trust_dir.0.join("trust.json");
+    let pin_b_path = trust_dir.0.join("pin-b.json");
+    let mut trust = rotation_review_trust();
+    fs::write(&trust_path, serde_json::to_vec(&trust).unwrap()).unwrap();
+    trust.latest_tree_head = Some(
+        serde_json::from_str(include_str!("../docs/rotation-review/checkpoint-b.json")).unwrap(),
+    );
+    fs::write(&pin_b_path, serde_json::to_vec(&trust).unwrap()).unwrap();
+
+    let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/rotation-review");
+    let run = |bundle_name: &str, trust_path: &Path| {
+        let bundle_path = pack.join(bundle_name);
+        let args = [
+            bundle_path.to_str().unwrap().to_owned(),
+            trust_path.to_str().unwrap().to_owned(),
+        ];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = verify_bundle_cli::run(&args, &mut stdout, &mut stderr).unwrap();
+        assert!(stderr.is_empty(), "unexpected stderr: {stderr:?}");
+        (code, String::from_utf8(stdout).unwrap())
+    };
+
+    let (code, output) = run("receipt-bundle.json", &trust_path);
+    assert_eq!(code, 0);
+    assert!(output.contains("existed by 1796231257800 ms (RFC 3161 upper bound)"));
+    assert!(output.contains("TSA nominal genTime 20261202170736.564972Z"));
+    assert!(output.contains("TSA declared accuracy 1 s, 234 ms, 567 µs"));
+
+    let (code, output) = run("deny-receipt-bundle.json", &trust_path);
+    assert_eq!(code, 0);
+    assert!(output.contains("upper bound unknown"));
+    assert!(
+        output.contains("TSA nominal genTime 20261202170736.625007Z (nominal; not an upper bound)")
+    );
+    assert!(!output.contains("existed by"));
+    assert!(!output.contains("declared accuracy"));
+    assert_eq!(
+        output,
+        "receipt 082059c4ae341a3213c0f89172d15c05cadca6f526f6e927a68e7c9276782c9e
+  chain ID 3aae27332b55181baca84cf54b3bbdfdc7d77daf82f523a5a7be6cd61abd6390
+  1. signatures       OK  validator did:exo:validator and subject did:exo:agent signed the stored bytes
+     decision Deny, reason codes [PermissionDenied]
+     Verification authenticates the validator-signed outcome and does not itself re-evaluate policy.
+  2. inclusion        OK  historical inclusion under the presented signed head (zero-based position 2 of 4)
+  3. signer identity  OK  both keys resolve in the key bundle
+  4. trusted time     OK  upper bound unknown (TSA token declares no accuracy)
+     TSA nominal genTime 20261202170736.625007Z (nominal; not an upper bound)
+     subject-declared time 1500000 ms (logical 0)
+     The token establishes no decision or tree-head signing time.
+  human approval present: false (signature not verified offline; see #911)
+"
+    );
+
+    let (code, output) = run("receipt-bundle.json", &pin_b_path);
+    assert_eq!(code, 1);
+    assert!(
+        output.contains(
+            "FAILED: checkpoint mismatch: presented head (size 4) differs from the caller's pinned head (size 5)"
+        ),
+        "{output}"
+    );
+}
 
 /// The command-line verifier reads the whole file: whitespace may follow the
 /// bundle, but trailing bytes or a second JSON value are rejected.

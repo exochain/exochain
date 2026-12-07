@@ -96,7 +96,8 @@ pub struct Rfc3161VerifiedTimestamp {
     /// Declared accuracy, when present.
     pub accuracy: Option<Rfc3161Accuracy>,
     /// Nominal time plus declared accuracy, rounded up to a millisecond.
-    pub action_evidence_existed_by: Timestamp,
+    /// `None` means the token declares no accuracy and the bound is unknown.
+    pub action_evidence_existed_by: Option<Timestamp>,
     pub subject_hash: Hash256,
     pub message_imprint_sha256_hex: String,
     pub token_der_base64: String,
@@ -552,10 +553,10 @@ struct ParsedGenTime<'a> {
 }
 
 impl ParsedGenTime<'_> {
-    fn evidence_upper_bound(&self, accuracy: Option<Rfc3161Accuracy>) -> anyhow::Result<Timestamp> {
+    fn evidence_upper_bound(&self, accuracy: Rfc3161Accuracy) -> anyhow::Result<Timestamp> {
         // Accuracy is integral in microseconds. Any positive fraction of a
         // microsecond has the same millisecond ceiling as one microsecond.
-        let delta_us = accuracy.map_or(0, Rfc3161Accuracy::total_micros)
+        let delta_us = accuracy.total_micros()
             + u128::from(self.sub_millisecond_us)
             + u128::from(self.has_sub_microsecond);
         let epoch_ms = u128::from(self.epoch_ms) + delta_us.div_ceil(1_000);
@@ -677,7 +678,7 @@ struct ParsedTstInfo {
     issued_at: Timestamp,
     gen_time: String,
     accuracy: Option<Rfc3161Accuracy>,
-    action_evidence_existed_by: Timestamp,
+    action_evidence_existed_by: Option<Timestamp>,
     nonce_hex: String,
 }
 
@@ -767,7 +768,9 @@ fn parse_tst_info(tst_info_der: &[u8]) -> anyhow::Result<ParsedTstInfo> {
         issued_at,
         gen_time: gen_time.text.to_owned(),
         accuracy,
-        action_evidence_existed_by: gen_time.evidence_upper_bound(accuracy)?,
+        action_evidence_existed_by: accuracy
+            .map(|accuracy| gen_time.evidence_upper_bound(accuracy))
+            .transpose()?,
         nonce_hex,
     })
 }
@@ -2278,9 +2281,22 @@ mod tests {
         assert_eq!(without_accuracy.gen_time.as_bytes(), time);
         assert_eq!(without_accuracy.issued_at, Timestamp::new(nominal, 0));
         assert_eq!(without_accuracy.accuracy, None);
+        assert_eq!(without_accuracy.action_evidence_existed_by, None);
+
+        // RFC 3161 §2.4.2 gives missing components of a present Accuracy zero, unlike an absent Accuracy field.
+        let empty_accuracy =
+            parse_tst_info(&tst_info_with_time(time, Some(&[0x30, 0x00]))).unwrap();
         assert_eq!(
-            without_accuracy.action_evidence_existed_by,
-            Timestamp::new(nominal + 1, 0)
+            empty_accuracy.accuracy,
+            Some(Rfc3161Accuracy {
+                seconds: 0,
+                millis: 0,
+                micros: 0,
+            })
+        );
+        assert_eq!(
+            empty_accuracy.action_evidence_existed_by,
+            Some(Timestamp::new(nominal + 1, 0))
         );
 
         let accuracy = der_sequence(&[0x02, 0x01, 0x01, 0x80, 0x01, 0x02, 0x81, 0x01, 0x58]);
@@ -2295,21 +2311,19 @@ mod tests {
         );
         assert_eq!(
             with_accuracy.action_evidence_existed_by,
-            Timestamp::new(nominal + 1_004, 0)
+            Some(Timestamp::new(nominal + 1_004, 0))
         );
 
         let exact_time = b"20260627120000.789912Z";
         let exact = parse_tst_info(&tst_info_with_time(exact_time, Some(&accuracy))).unwrap();
         assert_eq!(
             exact.action_evidence_existed_by,
-            Timestamp::new(nominal + 1_003, 0)
+            Some(Timestamp::new(nominal + 1_003, 0))
         );
 
         let whole_ms = parse_tst_info(&tst_info_with_time(b"20260627120000.789Z", None)).unwrap();
-        assert_eq!(
-            whole_ms.action_evidence_existed_by,
-            Timestamp::new(nominal, 0)
-        );
+        assert_eq!(whole_ms.issued_at, Timestamp::new(nominal, 0));
+        assert_eq!(whole_ms.action_evidence_existed_by, None);
     }
 
     #[test]
@@ -2331,6 +2345,21 @@ mod tests {
                     .to_string()
                     .contains("accuracy")
             );
+        }
+
+        for (fields, expected_error) in [
+            (
+                &[0x02, 9, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff][..],
+                "genTime plus accuracy exceeds millisecond range",
+            ),
+            (
+                &[0x02, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+                "accuracy exceeds integer range",
+            ),
+        ] {
+            let info = tst_info_with_time(b"20260627120000Z", Some(&der_sequence(fields)));
+            let error = parse_tst_info(&info).unwrap_err();
+            assert!(error.to_string().contains(expected_error), "{error}");
         }
     }
 

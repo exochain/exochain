@@ -95,13 +95,12 @@ exit 0 for historical inclusion of Deny at position 2 of 4.
 Verification authenticates the validator-signed outcome and does not
 itself re-evaluate policy.
 
-**Action evidence existed by** is the nominal RFC 3161 genTime plus any
-declared accuracy, rounded up to a millisecond. When accuracy is absent,
-the CLI labels the value **rounded TSA nominal time; accuracy unspecified**.
-A quantitative accuracy guarantee requires the token's accuracy field or
-independently trusted TSA policy evidence. The verifier reports the exact nominal genTime
-and the declared accuracy separately. The Allow token declares accuracy.
-The Deny token omits it. **Subject-declared time** comes from the signed
+When the RFC 3161 token declares accuracy, **action evidence existed by** is
+the nominal genTime plus declared accuracy, rounded up to a millisecond.
+The Allow token declares accuracy, and the CLI reports the upper bound, exact
+nominal genTime and declared accuracy. The Deny token omits accuracy, and the
+CLI reports **upper bound unknown** and labels the authenticated genTime as
+nominal. **Subject-declared time** comes from the signed
 action. The TSA token establishes no signing time for the decision, the
 subject signature or the tree head.
 

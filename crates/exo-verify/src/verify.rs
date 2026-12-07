@@ -129,13 +129,13 @@ pub struct VerifiedReceipt {
     pub decision: AvcDecision,
     /// Validator-signed reasons in their original order.
     pub reason_codes: Vec<AvcReasonCode>,
-    /// With declared accuracy, the conservative RFC 3161 upper bound is
-    /// nominal genTime plus declared accuracy, rounded up to a millisecond.
-    /// With accuracy unspecified, this is the rounded TSA nominal time.
-    /// A quantitative accuracy guarantee requires the token's accuracy field
-    /// or independently trusted TSA policy evidence.
+    /// `Some` is the RFC 3161 upper bound from nominal genTime plus declared
+    /// accuracy, rounded up to a millisecond. `None` means the upper bound is
+    /// unknown because the token declares no accuracy. Callers checking an
+    /// evidence deadline should use this field. `tsa_gen_time` reports the
+    /// nominal value separately.
     /// The token establishes no decision or tree-head signing time.
-    pub action_evidence_existed_by: Timestamp,
+    pub action_evidence_existed_by: Option<Timestamp>,
     /// Exact nominal UTC genTime in the token's GeneralizedTime notation.
     pub tsa_gen_time: String,
     /// Accuracy declared by the TSA in the signed token, when present.
