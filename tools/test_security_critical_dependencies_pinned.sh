@@ -475,7 +475,7 @@ require_exact_pin() {
 }
 
 require_exact_pin "serde" "1.0.228"
-require_exact_pin "serde_json" "1.0.145"
+require_exact_pin "serde_json" "1.0.157"
 require_exact_pin "ciborium" "0.2.2"
 require_exact_pin "blake3" "1.8.2"
 require_exact_pin "ed25519-dalek" "2.2.0"
