@@ -221,9 +221,21 @@ maintainer review on #907 asks for.
    - the operator, scorer, reviewer, custodians and instrument author;
    - the prompt self-checker, the fingerprint of the key they signed with,
      and the SHA-256 of their attestation (`RUBRIC.md` section 2.4);
+   - for each role holder who handled sealed material, the custodian who ran
+     the agent preflight below and its result, `verified` or `human-only`;
    - the #906 README author, and the confirmation in section 5.4;
    - the exposure probe result;
    - where results will be published (section 12).
+
+   **Agent preflight.** Before any agent sees sealed material, a custodian
+   checks that the actual account or workspace it runs in meets section 5.4:
+   its training, memory, transcript retention and access settings, and
+   whether its history is shared with anyone else. If every setting is
+   confirmed, the result is `verified`. If any setting is unknown, or its
+   history is shared, the result is `human-only` and that person does the
+   step without agents. The custodians keep the settings evidence for the
+   independent reviewer; it never goes on GitHub, and it never includes
+   prompts or transcripts.
 
    The owner signs this record only after a custodian other than the checker
    has verified the prompt self-check attestation. The record names that
@@ -311,6 +323,9 @@ length.
   `freeze-v1.md`. The instrument SHA-256, byte length and `RUBRIC.md`
   revision it names equal those bound in `freeze-v1.md`, and its result is
   `PASS`. If any of this fails, no run in either phase is valid.
+- For every `verified` agent preflight in `freeze-v1.md`, the custodians'
+  settings evidence shows training, memory, retention, access and history
+  settings that meet section 5.4.
 - Every run record carries that same hash in `instrument_sha256`.
 - Each record's `prompt_sha256` matches the revealed file, computed as
   `RUBRIC.md` section 1 defines.
