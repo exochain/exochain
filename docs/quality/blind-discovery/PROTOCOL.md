@@ -264,6 +264,23 @@ No run is valid if it started before the freeze comment's timestamp.
 | Discovery agents | prompt for their own run only | never |
 | Author of the #906 README rewrite | **no** | **no** |
 
+People in these roles may use AI agents and assistants. An agent acting for a
+person has that person's access and no more. Anything the agent stores, such
+as memory, notes, mailbox summaries or files in a shared folder, counts as
+that person's copy. An agent that handles any part of the sealed instrument:
+
+- does not train on it or keep it in long-term or shared memory;
+- does not publish it, share it by link, or store it where anyone outside
+  its person's row of the table can read it;
+- does not also act for the #906 README author, or for anyone else the table
+  bars from what the agent has seen;
+- is not one of the agent products under test used through an account that
+  has memory or training on its data turned on.
+
+A person who signs a step (a custodian's hash confirmation, the prompt
+self-check in `RUBRIC.md` section 2.4, or the freeze) makes that judgement
+and signs it themselves. An agent may help but does not sign.
+
 The README author must not see the sealed prompts or expected sources before
 the post-change run is complete. Otherwise the rewrite could be fitted to the
 test, and the post-change result would measure that fitting. The README author
