@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The `docs-gate` CI check enforces this. The `skip-docs-gate` label is a
   documented bypass for the rare case where those files should not change,
   and should be used only with a written justification on the pull request.
+  The gate also runs when an open pull request is retargeted to `main`, treats
+  a required document that the pull request deletes as missing, stops with its
+  own diagnostic when a GitHub API call fails, and fails rather than guess when
+  the changed-file list reaches GitHub's 3,000-file cap. A regression test,
+  `tools/test_docs_gate.sh`, covers these cases.
 
 ### Changed
 

@@ -34,6 +34,9 @@ on:
       - labeled
       - unlabeled
       - ready_for_review
+      # Fires when an open PR's base branch changes, so retargeting a PR to
+      # main runs the gate without needing another commit.
+      - edited
 
 permissions:
   contents: read
@@ -55,23 +58,75 @@ jobs:
 
           required=(README.md CHANGELOG.md)
 
-          labels="$(gh api --paginate "repos/${REPO}/issues/${PR}/labels" --jq '.[].name')"
-          if printf '%s\n' "$labels" | grep -Fxq "${BYPASS_LABEL}"; then
+          # GitHub's "List pull request files" endpoint returns at most 3,000
+          # files. A list that reaches the cap may be missing the documents.
+          file_list_cap=3000
+
+          # Keep API failures separate from results: a failed call must stop the
+          # job with its own diagnostic, never look like an empty list.
+          if ! labels="$(gh api --paginate "repos/${REPO}/issues/${PR}/labels" --jq '.[].name')"; then
+            echo "::error::docs-gate could not retrieve the labels for pull request #${PR} (gh api failed). This is a GitHub API failure, not a documentation result. Re-run the job."
+            exit 1
+          fi
+
+          # Here-strings (not printf | grep -q): with pipefail, grep -q exits at
+          # the first match, printf then gets SIGPIPE on a large list, and the
+          # pipeline reports failure even though the name was found.
+          if grep -Fxq -- "${BYPASS_LABEL}" <<<"$labels"; then
             echo "Label '${BYPASS_LABEL}' is present. Bypassing the docs-gate file requirement."
             echo "This bypass is for exceptional cases only and should be justified on the pull request."
             exit 0
           fi
 
-          files="$(gh api --paginate "repos/${REPO}/pulls/${PR}/files" --jq '.[].filename')"
-          echo "Changed files:"
+          # One "<status><TAB><filename>" line per changed file.
+          if ! files="$(gh api --paginate "repos/${REPO}/pulls/${PR}/files" --jq '.[] | "\(.status)\t\(.filename)"')"; then
+            echo "::error::docs-gate could not retrieve the changed files for pull request #${PR} (gh api failed). This is a GitHub API failure, not a documentation result. Re-run the job."
+            exit 1
+          fi
+
+          file_count=0
+          if [[ -n "$files" ]]; then
+            file_count="$(awk 'END { print NR }' <<<"$files")"
+          fi
+          echo "Changed files (${file_count}):"
           printf '%s\n' "$files"
 
+          # Names whose status is not "removed" count as present; a required
+          # document that this pull request deletes is treated as missing.
+          present="$(awk '{ i = index($0, "\t"); if (i > 0 && substr($0, 1, i - 1) != "removed") print substr($0, i + 1) }' <<<"$files")"
+          removed="$(awk '{ i = index($0, "\t"); if (i > 0 && substr($0, 1, i - 1) == "removed") print substr($0, i + 1) }' <<<"$files")"
+
           missing=()
+          deleted=()
+          unverified=()
           for path in "${required[@]}"; do
-            if ! printf '%s\n' "$files" | grep -Fxq "$path"; then
+            if grep -Fxq -- "$path" <<<"$present"; then
+              continue
+            elif grep -Fxq -- "$path" <<<"$removed"; then
+              deleted+=("$path")
+            elif ((file_count >= file_list_cap)); then
+              unverified+=("$path")
+            else
               missing+=("$path")
             fi
           done
+
+          if ((${#unverified[@]} > 0)); then
+            echo
+            echo "::error::docs-gate cannot verify this pull request: the changed-file list reached GitHub's ${file_list_cap}-file cap (${file_count} files listed), so it may be incomplete."
+            echo "The absence of a document from a capped list is not proof that it was not changed. Not found in the capped list:"
+            printf '  - %s\n' "${unverified[@]}"
+            echo
+            echo "Split the pull request, or apply the '${BYPASS_LABEL}' label with a written justification that says the documents were updated."
+          fi
+
+          if ((${#deleted[@]} > 0)); then
+            echo
+            echo "docs-gate failed: this pull request to main deletes required documents (status: removed):"
+            printf '  - %s\n' "${deleted[@]}"
+            echo
+            echo "Restore those files and update them, or apply the '${BYPASS_LABEL}' label with a written justification."
+          fi
 
           if ((${#missing[@]} > 0)); then
             echo
@@ -82,7 +137,10 @@ jobs:
             printf '  - %s\n' "${missing[@]}"
             echo
             echo "Update those files, or apply the '${BYPASS_LABEL}' label with a written justification if this change truly should not touch them."
+          fi
+
+          if ((${#unverified[@]} + ${#deleted[@]} + ${#missing[@]} > 0)); then
             exit 1
           fi
 
-          echo "docs-gate passed: README.md and CHANGELOG.md are both in the changed files."
+          echo "docs-gate passed: README.md and CHANGELOG.md are both in the changed files and neither is removed."
