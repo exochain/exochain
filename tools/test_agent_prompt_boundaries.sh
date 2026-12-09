@@ -143,24 +143,52 @@ overclaim_predicate="never stores decryptable payload material"
 overclaim_scan_roots=(INTEGRATION.md docs crates packages tools)
 overclaim_scan_exclude="docs/superpowers/plans/2026-07-08-llm-usage-receipt-extensions.md"
 
+#
+# The scan reads the tree of the commit the checkout resolved to, not the files
+# on disk, so a file that cannot be read, or a working-tree edit, cannot change
+# what is scanned. The roots are checked against that same tree. Anything
+# either stage prints on stderr fails the scan by name, whatever its exit status.
+
+# overclaim_scan_commit: the commit HEAD resolves to; the scan reads its tree.
+overclaim_scan_commit() {
+  git rev-parse --verify --quiet 'HEAD^{commit}' \
+    || fail "overclaim scan cannot resolve the checked-out commit"
+}
+
 require_overclaim_roots() {
-  local root
+  local commit root
+  commit=$(overclaim_scan_commit) || exit 1
   for root in "$@"; do
-    [[ -e "$root" ]] || fail "expected scan root is missing: $root"
+    git cat-file -e "$commit:$root" 2>/dev/null \
+      || fail "expected scan root is missing from commit $commit: $root"
   done
 }
 
-# overclaim_lines <git grep args...>: print lines that carry the predicate and
-# the subject. Fails when either grep stage does not complete.
+# overclaim_lines <pathspec args...>: print lines of the committed tree that
+# carry the predicate and the subject. Fails when either stage prints a
+# diagnostic or does not complete.
 overclaim_lines() {
-  local hits status=0 subject_hits subject_status=0
-  hits=$(git grep -n -i -F -e "$overclaim_predicate" "$@") || status=$?
+  local commit hits status=0 subject_hits subject_status=0 diagnostics
+  commit=$(overclaim_scan_commit) || exit 1
+  diagnostics=$(mktemp)
+  hits=$(git grep -n -i -F -e "$overclaim_predicate" "$commit" "$@" 2>"$diagnostics") || status=$?
+  if [[ -s "$diagnostics" ]]; then
+    cat "$diagnostics" >&2
+    rm -f "$diagnostics"
+    fail "overclaim scan: scanner printed a diagnostic (git grep exit $status)"
+  fi
   case "$status" in
     0) ;;
-    1) return 0 ;;
-    *) fail "overclaim scan did not complete (git grep exit $status)" ;;
+    1) rm -f "$diagnostics"; return 0 ;;
+    *) rm -f "$diagnostics"; fail "overclaim scan did not complete (git grep exit $status)" ;;
   esac
-  subject_hits=$(grep -Ei -- "$overclaim_subject" <<<"$hits") || subject_status=$?
+  subject_hits=$(grep -Ei -- "$overclaim_subject" <<<"$hits" 2>"$diagnostics") || subject_status=$?
+  if [[ -s "$diagnostics" ]]; then
+    cat "$diagnostics" >&2
+    rm -f "$diagnostics"
+    fail "overclaim scan: subject filter printed a diagnostic (grep exit $subject_status)"
+  fi
+  rm -f "$diagnostics"
   case "$subject_status" in
     0) printf '%s\n' "$subject_hits" ;;
     1) ;;
@@ -168,33 +196,8 @@ overclaim_lines() {
   esac
 }
 
-# The scan must be able to fail. Build a throwaway repository with one tracked
-# overclaim line and one tracked predicate-only line, then run the same function
-# in the same tracked-file mode as the real scan: it must catch the overclaim,
-# skip the predicate-only line, honour an :(exclude) pathspec, and the root
-# check must reject a missing root.
-overclaim_fixture_dir=$(mktemp -d)
-printf '%s\n' "${overclaim_subject} ${overclaim_predicate}." >"$overclaim_fixture_dir/claim.md"
-printf '%s\n' "The relay ${overclaim_predicate}." >"$overclaim_fixture_dir/other.md"
-git -C "$overclaim_fixture_dir" init -q
-git -C "$overclaim_fixture_dir" add -f claim.md other.md
-overclaim_fixture_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines -- .)
-[[ "$overclaim_fixture_matches" == *claim.md* ]] || fail "overclaim scan did not catch its fixture"
-[[ "$overclaim_fixture_matches" != *other.md* ]] || fail "overclaim scan matched a line without the subject"
-overclaim_excluded_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines -- . ":(exclude)claim.md")
-[[ -z "$overclaim_excluded_matches" ]] || fail "overclaim scan ignored its :(exclude) pathspec"
-if (require_overclaim_roots "$overclaim_fixture_dir" "$overclaim_fixture_dir/missing-root") 2>/dev/null; then
-  fail "overclaim scan root check did not reject a missing root"
-fi
-rm -rf "$overclaim_fixture_dir"
-
-# The scan must cover what was committed, not what the working tree holds, and
-# a scanner diagnostic must never pass as a clean no-match. Commit fixtures to
-# a throwaway repository and run the production functions there: a known match
-# must be reported even when the file cannot be read from disk, a tree with no
-# overclaim must pass, a scanner that prints a diagnostic must fail the scan by
-# name, and a root that exists only in the working tree must be rejected.
-# commit_fixture_repo uses plumbing, so no hooks run.
+# commit_fixture_repo <dir>: init a repository there and commit everything in
+# it with plumbing, so no hooks run.
 commit_fixture_repo() {
   local repo="$1" tree commit
   git -C "$repo" init -q
@@ -206,6 +209,31 @@ commit_fixture_repo() {
   git -C "$repo" update-ref HEAD "$commit"
 }
 
+# The scan must be able to fail. Build a throwaway repository with one committed
+# overclaim line and one committed predicate-only line, then run the same
+# function in the same committed-tree mode as the real scan: it must catch the
+# overclaim, skip the predicate-only line, honour an :(exclude) pathspec, and
+# the root check must reject a missing root.
+overclaim_fixture_dir=$(mktemp -d)
+printf '%s\n' "${overclaim_subject} ${overclaim_predicate}." >"$overclaim_fixture_dir/claim.md"
+printf '%s\n' "The relay ${overclaim_predicate}." >"$overclaim_fixture_dir/other.md"
+commit_fixture_repo "$overclaim_fixture_dir"
+overclaim_fixture_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines -- .)
+[[ "$overclaim_fixture_matches" == *claim.md* ]] || fail "overclaim scan did not catch its fixture"
+[[ "$overclaim_fixture_matches" != *other.md* ]] || fail "overclaim scan matched a line without the subject"
+overclaim_excluded_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines -- . ":(exclude)claim.md")
+[[ -z "$overclaim_excluded_matches" ]] || fail "overclaim scan ignored its :(exclude) pathspec"
+if (cd "$overclaim_fixture_dir" && require_overclaim_roots claim.md missing-root) 2>/dev/null; then
+  fail "overclaim scan root check did not reject a missing root"
+fi
+rm -rf "$overclaim_fixture_dir"
+
+# The scan must cover what was committed, not what the working tree holds, and
+# a scanner diagnostic must never pass as a clean no-match. Commit fixtures to
+# a throwaway repository and run the production functions there: a known match
+# must be reported even when the file cannot be read from disk, a tree with no
+# overclaim must pass, a scanner that prints a diagnostic must fail the scan by
+# name, and a root that exists only in the working tree must be rejected.
 overclaim_repo=$(mktemp -d)
 overclaim_shim_dir=$(mktemp -d)
 mkdir -p "$overclaim_repo/claims" "$overclaim_repo/clean"
