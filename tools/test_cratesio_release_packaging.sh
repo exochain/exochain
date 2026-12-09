@@ -329,32 +329,54 @@ fi
 # change the result. Check that every expected root exists, and treat any exit
 # status other than 0 (match) or 1 (no match) as a failure. To drop a root,
 # remove it from selector_scan_roots on purpose.
+#
+# The scans read the tree of the commit the checkout resolved to, not the files
+# on disk, so a file that cannot be read, or a working-tree edit, cannot change
+# what is scanned. The roots are checked against that same tree. Anything the
+# scanner prints on stderr fails the scan by name, whatever its exit status.
 selector_scan_roots=(.github tools crates Dockerfile deploy)
 
+# selector_scan_commit: the commit HEAD resolves to; every scan reads its tree.
+selector_scan_commit() {
+  git rev-parse --verify --quiet 'HEAD^{commit}' \
+    || fail "selector scan cannot resolve the checked-out commit"
+}
+
 require_selector_roots() {
-  local root
+  local commit root
+  commit=$(selector_scan_commit) || exit 1
   for root in "$@"; do
-    [ -e "$root" ] || fail "expected scan root is missing: $root"
+    git cat-file -e "$commit:$root" 2>/dev/null \
+      || fail "expected scan root is missing from commit $commit: $root"
   done
 }
 
-# selector_matches <pattern> <git grep args...>: prints matching lines.
+# selector_matches <scan name> <pattern> <pathspec args...>: prints matching
+# lines from the committed tree.
 selector_matches() {
-  local pattern="$1" out status=0
-  shift
-  out=$(git grep -nIE -e "$pattern" "$@") || status=$?
+  local name="$1" pattern="$2" commit out diagnostics status=0
+  shift 2
+  commit=$(selector_scan_commit) || exit 1
+  diagnostics=$(mktemp)
+  out=$(git grep -nIE -e "$pattern" "$commit" "$@" 2>"$diagnostics") || status=$?
+  if [ -s "$diagnostics" ]; then
+    cat "$diagnostics" >&2
+    rm -f "$diagnostics"
+    fail "$name: scanner printed a diagnostic (git grep exit $status)"
+  fi
+  rm -f "$diagnostics"
   case "$status" in
     0) printf '%s\n' "$out" ;;
     1) ;;
-    *) fail "selector scan did not complete (git grep exit $status)" ;;
+    *) fail "$name: scan did not complete (git grep exit $status)" ;;
   esac
 }
 
-# reject_selector_matches <failure message> <pattern> <git grep args...>
+# reject_selector_matches <scan name and failure message> <pattern> <pathspec args...>
 reject_selector_matches() {
   local message="$1" pattern="$2" out
   shift 2
-  out=$(selector_matches "$pattern" "$@") || exit 1
+  out=$(selector_matches "$message" "$pattern" "$@") || exit 1
   if [ -n "$out" ]; then
     printf '%s\n' "$out" >&2
     fail "$message"
@@ -364,10 +386,11 @@ reject_selector_matches() {
 stale_package_selector_pattern='cargo .*(^|[[:space:]])(-p|--packages)[[:space:]]+(exo-[A-Za-z0-9_-]+|decision-forum)([[:space:]]|$)'
 stale_feature_selector_pattern='--features[[:space:]]+exo-[A-Za-z0-9_-]+/'
 
-# The scan must be able to fail: plant one stale selector of each kind in a
-# fixture root and require the same rejection function the real scan uses to
-# reject it, and to accept current exochain-* selectors. The legacy prefix is
-# kept in a variable so these lines do not match the scan of tools/ themselves.
+# The scan must be able to fail: write one stale selector of each kind and the
+# matching current exochain-* selectors; the committed-fixture checks below
+# scan them with the same rejection function the real scan uses. The legacy
+# prefix is kept in a variable so these lines do not match the scan of tools/
+# themselves.
 legacy_prefix="exo"
 selector_fixture_root="$fixture_dir/selector-scan-fixture"
 mkdir -p "$selector_fixture_root/stale" "$selector_fixture_root/current"
@@ -375,18 +398,6 @@ printf '%s\n' "cargo test -p ${legacy_prefix}-core" >"$selector_fixture_root/sta
 printf '%s\n' "cargo build --features ${legacy_prefix}-node/demo" >"$selector_fixture_root/stale/feature.sh"
 printf '%s\n' "cargo test -p ${legacy_prefix}chain-core" >"$selector_fixture_root/current/package.sh"
 printf '%s\n' "cargo build --features ${legacy_prefix}chain-node/demo" >"$selector_fixture_root/current/feature.sh"
-for selector_pattern in "$stale_package_selector_pattern" "$stale_feature_selector_pattern"; do
-  if (cd "$selector_fixture_root/stale" \
-    && reject_selector_matches "fixture" "$selector_pattern" --no-index -- .) >/dev/null 2>&1; then
-    fail "selector scan did not reject its stale fixture: $selector_pattern"
-  fi
-  (cd "$selector_fixture_root/current" \
-    && reject_selector_matches "fixture" "$selector_pattern" --no-index -- .) \
-    || fail "selector scan rejected current exochain-* selectors: $selector_pattern"
-done
-if (require_selector_roots "$selector_fixture_root" "$selector_fixture_root/missing-root") 2>/dev/null; then
-  fail "selector scan root check did not reject a missing root"
-fi
 
 # The scan must cover what was committed, not what the working tree holds, and
 # a scanner diagnostic must never pass as a clean no-match. Commit the same
@@ -450,6 +461,9 @@ done
   || fail "selector scan root check rejected committed roots"
 if (cd "$selector_repo" && require_selector_roots stale untracked) 2>/dev/null; then
   fail "selector scan root check accepted a root that is not in the committed tree"
+fi
+if (cd "$selector_repo" && require_selector_roots stale missing-root) 2>/dev/null; then
+  fail "selector scan root check did not reject a missing root"
 fi
 
 require_selector_roots "${selector_scan_roots[@]}"
