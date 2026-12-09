@@ -388,6 +388,70 @@ if (require_selector_roots "$selector_fixture_root" "$selector_fixture_root/miss
   fail "selector scan root check did not reject a missing root"
 fi
 
+# The scan must cover what was committed, not what the working tree holds, and
+# a scanner diagnostic must never pass as a clean no-match. Commit the same
+# fixtures to a throwaway repository and run the production functions there:
+# a known match must be reported even when the file cannot be read from disk, a
+# tree with no stale selectors must pass, a scanner that prints a diagnostic
+# must fail the scan by name, and a root that exists only in the working tree
+# must be rejected. commit_fixture_repo uses plumbing, so no hooks run.
+commit_fixture_repo() {
+  local repo="$1" tree commit
+  git -C "$repo" init -q
+  git -C "$repo" add -A
+  tree=$(git -C "$repo" write-tree)
+  commit=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
+    GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
+    git -C "$repo" commit-tree "$tree" -m fixture)
+  git -C "$repo" update-ref HEAD "$commit"
+}
+
+selector_repo="$fixture_dir/selector-repo"
+mkdir -p "$selector_repo/stale" "$selector_repo/current"
+cp "$selector_fixture_root/stale/package.sh" "$selector_fixture_root/stale/feature.sh" "$selector_repo/stale/"
+cp "$selector_fixture_root/current/package.sh" "$selector_fixture_root/current/feature.sh" "$selector_repo/current/"
+commit_fixture_repo "$selector_repo"
+mkdir -p "$selector_repo/untracked"
+printf '%s\n' "cargo test -p ${legacy_prefix}chain-core" >"$selector_repo/untracked/package.sh"
+chmod 000 "$selector_repo/stale/package.sh" "$selector_repo/stale/feature.sh"
+
+scanner_shim_dir="$fixture_dir/scanner-shim"
+mkdir -p "$scanner_shim_dir"
+real_git="$(command -v git)"
+cat >"$scanner_shim_dir/git" <<SHIM
+#!/usr/bin/env bash
+if [ "\$1" = grep ]; then
+  echo "fatal: synthetic scanner diagnostic" >&2
+  exit 1
+fi
+exec "$real_git" "\$@"
+SHIM
+chmod +x "$scanner_shim_dir/git"
+
+for selector_pattern in "$stale_package_selector_pattern" "$stale_feature_selector_pattern"; do
+  selector_out=""
+  if selector_out=$(cd "$selector_repo" \
+    && reject_selector_matches "fixture selector scan" "$selector_pattern" -- stale 2>&1); then
+    fail "selector scan missed a committed stale selector whose file is unreadable: $selector_pattern"
+  fi
+  [[ "$selector_out" == *stale/* ]] \
+    || fail "selector scan did not report the committed stale selector file: $selector_pattern"
+  (cd "$selector_repo" \
+    && reject_selector_matches "fixture selector scan" "$selector_pattern" -- current) \
+    || fail "selector scan rejected a committed tree with no stale selectors: $selector_pattern"
+  if selector_out=$(cd "$selector_repo" && PATH="$scanner_shim_dir:$PATH" \
+    reject_selector_matches "fixture selector scan" "$selector_pattern" -- current 2>&1); then
+    fail "selector scan accepted a scanner diagnostic as no match: $selector_pattern"
+  fi
+  [[ "$selector_out" == *"fixture selector scan"* ]] \
+    || fail "selector scan diagnostic failure did not name the scan: $selector_pattern"
+done
+(cd "$selector_repo" && require_selector_roots stale current) \
+  || fail "selector scan root check rejected committed roots"
+if (cd "$selector_repo" && require_selector_roots stale untracked) 2>/dev/null; then
+  fail "selector scan root check accepted a root that is not in the committed tree"
+fi
+
 require_selector_roots "${selector_scan_roots[@]}"
 
 reject_selector_matches \
