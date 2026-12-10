@@ -68,7 +68,7 @@ It does not establish:
   Apache-2.0 throughout. Parts 3, 4 and 6 give reasons neither statement
   can be made today (see "Statements the evidence does not support");
 - that the proposed core builds or passes tests without the product trees.
-  No such run exists (F-40);
+  The one run made so far failed (F-40; "Maintainer's retention direction");
 - a successor location in the form of a URL. Issue #903 has not selected
   the legacy repository's name;
 - anything cryptographic. Hashes in this record identify the files it
@@ -90,8 +90,9 @@ It does not establish:
 | Issue #903 | Open, no comments, read 2026-11-17; "blocked by #904" |
 
 All file names are relative to `docs/audit/core-separation-904/`. The
-commit is the one every earlier part audited. `main` may have moved since;
-nothing here was checked against a later commit.
+commit is the one every earlier part audited. `main` has moved since. The
+differences up to `195e5a60` were checked on 2026-12-10, and both issues
+now have comments; see "Maintainer's retention direction".
 
 ## Method
 
@@ -232,7 +233,7 @@ replacing them.
 | --- | --- | --- |
 | Boundary decisions | F-1, F-2, F-3, F-5, F-8, F-17 | The Architecture panel (with Security for DAG DB and `exo-api`) records which boundary crates travel with the core; part 2's decision table lists eight items, all pending. Recording a choice is not enough: part 2 attaches conditions to option A for Decision Forum and for economy, and one of them, reading the Decision Forum crate's 9,145 lines against a stated definition of "primitive", was not done (F-17). F-8 needs a decision for each fixture: copied, supplied from elsewhere, or regenerated |
 | Product names in the core's public surface | F-9, F-10, F-11, F-12, F-13, F-20, F-27 | The Architecture panel chooses the form for each: a rename, a relocation, or (for F-9 and F-10) accepting a documented named integration. The Security panel records a decision on F-20 and on the LiveSafe tables and erasure path. The legal owner answers F-27 |
-| A core that builds and tests alone | F-15, F-16, F-33, F-34, F-35, F-40 | Product assertions move out of core tests and guards, `demo/` is classified, and the CI job part 5 specifies under F-40 (named gates, the DB integration configuration, both image builds) runs without the product trees. Until it has run, F-15, F-16 and F-35 are inferences from reading; F-33's guard failures were seen only in a local experiment (part 5), not in CI |
+| A core that builds and tests alone | F-15, F-16, F-33, F-34, F-35, F-40 | Product assertions move out of core tests and guards, `demo/` is classified, and the CI job part 5 specifies under F-40 (named gates, the DB integration configuration, both image builds) runs without the product trees. A first run, made later, failed and confirmed part of F-33, F-34 and F-35; the rest remain inferences from reading ("Maintainer's retention direction") |
 | An independent deployment | F-36 | A node deployment path exists that does not run through the LiveSafe workflow and hosting project |
 | References and three files | F-47, F-50 | The split plan says how each kind of reference to the legacy repository is handled. For F-50, part 6 restricts copying three files *under an Apache-2.0 claim* until the document owner and legal owner answer |
 | First release (not the copy) | F-26, F-48 | Each packaged unit's licence files are resolved before that unit is distributed; one existing attestation and each registry's publisher settings are read before the first release from the new repository |
@@ -248,6 +249,116 @@ findings: F-14 (if `exo-catapult` is kept), F-39 (through F-31 and F-33 to
 F-35, and only while the package classifications stay as proposed), and
 F-41 and F-42 (if the new repository carries history).
 
+## Maintainer's retention direction, 2026-12-10
+
+Bob Stewart [directed on this pull request](https://github.com/exochain/exochain/pull/915#issuecomment-7599650941)
+that the pending classifications be resolved in favour of keeping named
+capabilities supported through the split, and that "earlier provisional
+removal or deferral suggestions do not authorize dropping these
+capabilities". **Where this section and an earlier proposal in parts 1 to 7
+differ, this section governs.** The earlier text is left as the record of
+what was proposed.
+
+The comment says it does not approve, ratify a proposal, or clear the
+requested-changes review. So every register row stays `open`, the `blocks`
+column is unchanged, and this section does not say that any panel has
+decided.
+
+### Classifications it resolves
+
+| Findings | Earlier state | Resolved as | Still open |
+| --- | --- | --- | --- |
+| F-3, F-17 | Decision Forum crate: four options pending | Retained in the core with its API and WASM consumers (part 2's option A). Options that remove it are withdrawn | The read of the crate that part 2 attached to option A; whether `web/` and the other groups below count as consumers |
+| F-12 (0dentity) | Relocate or keep, pending | Retained as a supported core capability | ExoForge and Telegram, which the direction does not name |
+| F-1, F-2 | Feature and dependency changes proposed or pending | The supported production feature selection stays: `exo-gatekeeper` keeps `runtime` as its default, and `exo-api` with it | Whether F-1's manifest patch happens at all. It may not change default behaviour |
+| F-5 | Economy: three options pending | Option A for this split. Making economy optional is [#902](https://github.com/exochain/exochain/issues/902), validated separately | The names in F-13, which the direction does not address |
+| F-9, F-10, F-20, F-27 | Rename, relocate or accept | Protocol identifiers keep their names (next table) | Product names that are not bound into signed or derived data; the legal owner's answer on F-27 |
+| F-8, F-39, F-49 | `exo-cgr-*`, release contents and proof fixtures unsettled | Gateway, PDP and x402, MCP, API, SDK, claims, CGR and proof paths retained with their dependencies and fixtures | Fixture provenance (F-8, F-49) |
+
+### Protocol identifiers that keep their names
+
+Changing one of these would break existing signatures, hashes or encrypted
+messages, or move an authorization boundary. Any change needs its own
+version, compatibility evidence and migration decision. Locations are at
+`195e5a60`.
+
+| Identifier | Where | Finding |
+| --- | --- | --- |
+| `vitallock-message-v1` | `crates/exo-messaging/src/compose.rs:40`, `open.rs:36` | F-20 |
+| `livesafe.public_adapter_output_authorization.v1`, with its subject `livesafe.ai` and audience `https://livesafe.ai/api/trust/status` | `crates/exo-avc/src/public_output_authorization.rs:43-49` | F-9 |
+| `did:exo:livesafe-public-adapter` and `livesafe.public_output_credential_ceremony.v1` (not named in the direction; same kind, proposed here) | `crates/exo-avc/src/livesafe_public_output_ceremony.rs:42-46` | F-9 |
+| `crosschecked.action_receipt.v2`, `crosschecked.decision.v1`, `crosschecked.claim.v1`, under `exo.avc.claim.evidence_subject.v1` | `crates/exo-node/src/avc.rs:236-240` | F-10 |
+
+The last row is a gap in part 3: its scan table counts the CrossChecked
+matches in that file, but no part's text names these identifiers.
+
+### Omission groups it bears on
+
+No whole tree moves from "omit" to "copy" on the words of the direction.
+Four pending groups depend on how far "consumers" and "workflows" reach,
+and stay pending: `web/` (84 paths, the Decision Forum web UI),
+`tools/sybil-cli/` (16), `tools/syntaxis/` (12) and `docs/decision-forum/`
+(5). The direction's capability table names "API/WASM consumers", which
+would leave all four out; that reading is this record's and needs
+confirming before any of them is omitted.
+
+### Items that need a named person or an executed job
+
+The direction asks for these to be resolved. This record can state what
+each needs but cannot assign it.
+
+| Item | Findings | What closes it |
+| --- | --- | --- |
+| Test transfers | F-15, F-16, F-33, F-34, F-35 | For each check that leaves core: a named owner, an executed job, and a link from the old assertion to its successor ([earlier disposition](https://github.com/exochain/exochain/issues/904#issuecomment-7334757217)). Core behaviour stays tested in core, with a core-owned fixture |
+| Schema and erasure | F-11 | Applied migrations stay as they are. Any change is a forward migration covering existing rows, erasure and rollback. The four LiveSafe tables are still read and deleted from in `crates/exo-gateway/src/db.rs` at `195e5a60` |
+| Fixture provenance | F-8, F-49 | A record of how the proof fixtures were generated, or regeneration in CI. They must travel: `exo-proofs` and `exo-node` tests read them |
+| Deployment ownership | F-36 | A named owner and a node deployment that does not run through LiveSafe |
+| Repository identity | F-47, F-48 | Durable mappings for issues, pull requests, commits, packages and release evidence. Reusing the old name [ends GitHub's redirects](https://docs.github.com/en/repositories/creating-and-managing-repositories/renaming-a-repository) |
+| A passing core | F-40 | The whole retained test matrix on the extracted candidate, whatever files changed, recorded by completed test step and not by job badge |
+
+On F-40: the [sibling-removal run](https://github.com/exochain/exochain/issues/904#issuecomment-7316366561)
+at `c1d31088` has now been made, and it failed. It confirmed F-34, and
+F-35 in three of its four places, and observed part of F-33. Gate 9 stopped
+with 62 steps not reached. Gates 12, 14, 15 and all eight Gate 23 legs
+showed success with their tests skipped by path filters, so they are no
+evidence either way.
+
+### What exists, what refuses, what is unmerged, what is planned
+
+The direction asks that these not be confused. At `main` `195e5a60`, with
+pull-request states as of 2026-12-10:
+
+| State | Items |
+| --- | --- |
+| **Existing behaviour** | AVC validation denies when an emergency stop is engaged, unknown, unreadable, or set on an ancestor ([#879](https://github.com/exochain/exochain/pull/879)). `DecisionObject` changes state only after kernel adjudication. `POST /api/v1/avc/claims/stamp` timestamps a hash. Four 0dentity routers are merged into the node. `is_never_paywalled_path` keeps validation, 0dentity and consent paths free |
+| **Deliberate refusals**, not defects | Raw `DecisionObject` transitions always fail. Claim stamping answers 503 with no timestamp source, 422 for extra fields and 400 for an unsupported kind. A PDP decision arrives as HTTP 200 with 402 or 403 in the body, so transport success is not permission. DAG DB MCP tools answer `dagdb_adapter_unconfigured`. The gateway's `/ready` answers 503 without a database |
+| **Implemented but unmerged** | Signed emergency-stop engage and clear routes ([#871](https://github.com/exochain/exochain/pull/871)); on `main` only tests call `set_emergency_stop`. The 0.4.0 release candidate ([#893](https://github.com/exochain/exochain/pull/893)), which is behind `main` |
+| **Planned** | Root-cause analysis, corrective action, RESET and recall ([#809](https://github.com/exochain/exochain/pull/809), [#810](https://github.com/exochain/exochain/issues/810)); the rest of the emergency-stop acceptance ([#861](https://github.com/exochain/exochain/issues/861)); optional economy ([#902](https://github.com/exochain/exochain/issues/902)); scanner-absence tests ([#938](https://github.com/exochain/exochain/issues/938)) |
+
+The 422, 400 and HTTP 200 envelope behaviours, and the standing of #893,
+are taken from the direction's own evidence. The rest was read in the
+source.
+
+### Does the audit still apply to current `main`?
+
+The audited commit stays `e6ecf438`. It was compared with `main` at
+`195e5a60` on 2026-12-10: 153 files differ, 11 of them new, none removed
+or renamed, so `main` tracks 3,186 paths. The new files are
+`.cargo/audit-expiry.toml` and ten under `crates/exo-verify/`, all in
+groups proposed to be copied. This was a check of the differences, not a
+re-audit; line numbers in parts 1 to 6 are for `e6ecf438`.
+
+| Findings | Change since the audit |
+| --- | --- |
+| F-1, F-2, F-3, F-10 (`exo-api`), F-11 (migrations), F-12 (`exoforge.rs`), F-17, F-20 | None in the files that carry them |
+| F-9 | Control flow reformatted; the bound identifiers are unchanged |
+| F-31 | The advisories seen then were handled in [#914](https://github.com/exochain/exochain/pull/914), and the [run at `195e5a60`](https://github.com/exochain/exochain/actions/runs/45750851054) passed. Later advisories are handled in [#939](https://github.com/exochain/exochain/pull/939), open |
+| F-38 | Both node and root images moved to Rust 1.98.1, the declared minimum moved from 1.85 to 1.94.0, and Gate 24 now tests it. `release.yml` was not re-read |
+
+**This check has to be repeated.** The direction asks for the final
+integrated source, and that does not exist yet: #903 has no preparation
+branch and #893 is not reconciled with `main`.
+
 ## Statements the evidence does not support
 
 The issue's acceptance criteria include "No unsupported Apache-2.0 or
@@ -262,7 +373,7 @@ statements that the findings rule out today, and what each would need.
 | "The repository has always been Apache-2.0" or "ships the standard licence text" | The root manifest declared AGPL for two days, before the first tag; a demo package declared it until 2026-05-09, inside two tags; the current `LICENSE` differs from the published text in two places (section 5 has "and" for "or"; the appendix is missing) | F-43 |
 | "Third-party notices are complete" | No NOTICE file; two outside projects are named as sources without a notice; one comparison is open | F-24, F-49 |
 | "Published packages carry the right licence files" | Package contents were not inspected; that needs a release dry run | F-26, F-39 |
-| "The core builds and passes tests on its own" | No test run without the sibling trees exists. The deploy image build compiles two binaries from `crates/` alone; its runs were not inspected | F-40 |
+| "The core builds and passes tests on its own" | The one test run without the sibling trees failed, and several jobs in it skipped their tests. Both images built, but run no tests | F-40 |
 | "Builds are reproducible" | Three compiler versions (and a nightly for formatting), little `--locked`, images by tag | F-38 |
 | "CI gates are enforced on `main`" | No required checks were visible to the account used | F-32 |
 | "All commits are signed or verified" | 1,235 commits carry no signature field; none was verified | F-46 |
@@ -457,7 +568,9 @@ Limits of the sort:
 Later parts changed what earlier parts say. The earlier records were not
 edited; the later statement governs. The exception is the owner's review
 of this record, after which parts 3, 4, 5 and 6 were corrected in place
-(last three rows).
+(the three rows sourced to a review on the pull request). The last two
+rows come from the maintainer's direction of 2026-12-10 and change this
+part only.
 
 | Earlier statement or gap | Part | Correction | Source |
 | --- | --- | --- | --- |
@@ -470,6 +583,8 @@ of this record, after which parts 3, 4, 5 and 6 were corrected in place
 | No part read `TERMS-CONDITIONS-AND-PRIVACY.md`; O-25 and F-44 said no contributor terms existed; the two PDFs' text was not extracted; CyberMedica's earlier licence statements had no finding | 3, 4, 6 | Corrected in place: part 4 reads the terms file and its first version (O-25, F-22, F-29, new F-52); part 6 carries the history (F-43, F-44, F-50, D-3, D-7, D-12); part 3 records the PDF extraction | Owner review on the pull request |
 | F-31 said the cause of the advisory failures "was not determined" | 5 | Corrected in place: the lockfile changed only by the workspace's own `exochain-verify` and the advisory configuration did not change since the last green run, so the cause is advisories published in between; a later run also reports RUSTSEC-2026-0543 (`chrono`) | Maintainer review on the pull request |
 | F-44 said no acceptance of the contribution terms was recorded; F-43 had not compared `LICENSE` with the published text; F-52 dated `v0.2.0-beta` from a local tag that differs from the published one; the K1 rows and part 4's limits still said the PDFs were unread; part 5 called the later CI run's branch unrelated | 4, 5, 6 | Corrected in place: F-44 records how both versions say agreement is indicated and that individual acceptance was not verified; F-43 records the comparison, and the part 6 and part 7 summaries that still called it open were aligned after a further re-review, as was O-25; F-52 uses the published tag (2026-07-02, same counts); `document-sort.tsv` regenerated; part 5 names this pull request's branch | Maintainer re-review on the pull request |
+| No finding's text names the `crosschecked.*` claim kinds in `crates/exo-node/src/avc.rs`, though the scan table counts the matches | 3 | Recorded as protocol identifiers that keep their names, under F-10 | Maintainer's retention direction, above |
+| Decision Forum, 0dentity, economy and default-feature classifications pending; renames offered for protocol identifiers | 2, 3, 7 | Resolved toward retention. The part text is left as the record of what was proposed | Maintainer's retention direction, above |
 
 The checker prints seven notes where a register row carries more or fewer
 disposition words than the part's one-line summary row. In each case the
@@ -586,8 +701,8 @@ beside it can close.
 
 | Evidence | Needed for | Why not done |
 | --- | --- | --- |
-| A CI run of the proposed core without the product trees | F-40; turns F-8, F-15, F-16, F-33, F-34, F-35 from inference to observation | Needs a branch pushed to a repository with CI; nothing has been pushed |
-| A release dry run and inspection of package contents | F-26, F-39 | Same |
+| A **passing** CI run of the proposed core without the product trees, with every retained test step executed | F-40; turns the rest of F-8, F-15, F-16, F-33, F-35 from inference to observation | One run was made after this part was written. It failed, and 11 jobs in it skipped their tests |
+| A release dry run and inspection of package contents | F-26, F-39 | Not run |
 | Registry records: what was published under which licence field, and publisher settings | F-43, F-48 | Not read |
 | A read of the Decision Forum crate (9,145 lines) against a stated definition of "primitive" | F-17; part 2's condition on option A | Not done in part 3 |
 | Inspection of the 7,925 removed `target/` objects | F-41, before any history option that keeps them | Not opened |
@@ -610,7 +725,7 @@ beside it can close.
 | "Findings cover history/provenance, product fingerprints, dependencies, builds, CI/CD, docs, and licences/notices" | **Met in coverage, with stated gaps.** Findings per category: history/provenance 10, product fingerprints 9, dependencies 6, builds 5, CI/CD 8, docs 2, licences/notices 11, inventory 1. Gaps are in "Evidence still owed" | Register |
 | "No unsupported Apache-2.0 or product-free claim" | **Met by this audit's own text**, which makes neither claim and lists why neither can be made. It cannot speak for other documents in the repository: part 4 and part 6 record existing statements that go further than the evidence (F-22, F-43) | Above |
 | "Every finding has evidence-backed disposition or is explicitly blocking" | **Partly met.** All 52 have a proposed disposition with the evidence cited in their part, or a pending one with what it waits on, and 41 say what they block. Whether each disposition is in fact backed by its evidence is what review has to judge; the one review round of this register found owner and blocking errors, since corrected. None is decided. Separately, eight findings have no owner named or suggested and fourteen have only a suggested one | Register |
-| "Panel review occurs before the split is ready for admin execution" | **Not met on the record.** No panel review is recorded: issue #904 has no comments and no part carries a review. Reviews outside the issue, if any, were not visible | Issue #904 |
+| "Panel review occurs before the split is ready for admin execution" | **Not met on the record.** No panel review is recorded, and the maintainer's direction of 2026-12-10 says it is not an approval or ratification | Issue #904; "Maintainer's retention direction" |
 
 The issue is not ready to close, and #903 stays blocked.
 
