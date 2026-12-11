@@ -69,9 +69,35 @@ pub struct Rfc3161TimestampRequest {
     pub message_imprint_sha256: [u8; 32],
 }
 
+/// Accuracy declared in the signed timestamp token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Rfc3161Accuracy {
+    pub seconds: u64,
+    pub millis: u16,
+    pub micros: u16,
+}
+
+impl Rfc3161Accuracy {
+    fn total_micros(self) -> u128 {
+        u128::from(self.seconds) * 1_000_000
+            + u128::from(self.millis) * 1_000
+            + u128::from(self.micros)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Rfc3161VerifiedTimestamp {
+    /// Nominal time truncated to milliseconds for receipt compatibility.
     pub issued_at: Timestamp,
+    /// Exact nominal UTC time in the token's GeneralizedTime notation.
+    pub gen_time: String,
+    /// Declared accuracy, when present.
+    pub accuracy: Option<Rfc3161Accuracy>,
+    /// Nominal time plus declared accuracy, rounded up to a millisecond.
+    /// `None` means the token declares no accuracy and the bound is unknown.
+    pub action_evidence_existed_by: Option<Timestamp>,
     pub subject_hash: Hash256,
     pub message_imprint_sha256_hex: String,
     pub token_der_base64: String,
@@ -198,16 +224,22 @@ impl<'a> DerReader<'a> {
                 anyhow::bail!("malformed DER: length uses {octets} octets");
             }
             let mut value = 0usize;
-            for _ in 0..octets {
+            for index in 0..octets {
                 let byte = *self
                     .bytes
                     .get(self.offset)
                     .ok_or_else(|| anyhow::anyhow!("malformed DER: truncated long-form length"))?;
                 self.offset += 1;
+                if index == 0 && byte == 0 {
+                    anyhow::bail!("malformed DER: long-form length has a leading zero");
+                }
                 value = value
                     .checked_mul(256)
                     .and_then(|acc| acc.checked_add(usize::from(byte)))
                     .ok_or_else(|| anyhow::anyhow!("malformed DER: length overflow"))?;
+            }
+            if value < 128 {
+                anyhow::bail!("malformed DER: length must use short form below 128");
             }
             value
         };
@@ -512,7 +544,30 @@ pub fn canonical_hex(raw: &str, label: &str) -> anyhow::Result<String> {
     Ok(hex::encode(bytes))
 }
 
-fn parse_generalized_time_ms(value: &[u8]) -> anyhow::Result<u64> {
+#[derive(Debug)]
+struct ParsedGenTime<'a> {
+    text: &'a str,
+    epoch_ms: u64,
+    sub_millisecond_us: u16,
+    has_sub_microsecond: bool,
+}
+
+impl ParsedGenTime<'_> {
+    fn evidence_upper_bound(&self, accuracy: Rfc3161Accuracy) -> anyhow::Result<Timestamp> {
+        // Accuracy is integral in microseconds. Any positive fraction of a
+        // microsecond has the same millisecond ceiling as one microsecond.
+        let delta_us = accuracy.total_micros()
+            + u128::from(self.sub_millisecond_us)
+            + u128::from(self.has_sub_microsecond);
+        let epoch_ms = u128::from(self.epoch_ms) + delta_us.div_ceil(1_000);
+        let epoch_ms = u64::try_from(epoch_ms).map_err(|_| {
+            anyhow::anyhow!("TSTInfo genTime plus accuracy exceeds millisecond range")
+        })?;
+        Ok(Timestamp::new(epoch_ms, 0))
+    }
+}
+
+fn parse_generalized_time(value: &[u8]) -> anyhow::Result<ParsedGenTime<'_>> {
     let text = std::str::from_utf8(value)
         .map_err(|error| anyhow::anyhow!("TSTInfo genTime is not UTF-8: {error}"))?;
     let without_z = text
@@ -536,35 +591,83 @@ fn parse_generalized_time_ms(value: &[u8]) -> anyhow::Result<u64> {
     let hour = parse(8..10, "hour")?;
     let minute = parse(10..12, "minute")?;
     let second = parse(12..14, "second")?;
-    let millisecond = match fraction {
-        Some(fraction) => {
-            if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
-                anyhow::bail!("TSTInfo genTime fractional seconds are invalid");
-            }
-            let mut digits = fraction
-                .as_bytes()
-                .iter()
-                .copied()
-                .take(3)
-                .collect::<Vec<_>>();
-            while digits.len() < 3 {
-                digits.push(b'0');
-            }
-            std::str::from_utf8(&digits)
-                .map_err(|error| anyhow::anyhow!("TSTInfo milliseconds are invalid: {error}"))?
-                .parse::<u32>()
-                .map_err(|error| anyhow::anyhow!("TSTInfo milliseconds are invalid: {error}"))?
-        }
-        None => 0,
-    };
+    let fraction = fraction.unwrap_or_default();
+    if without_z.contains('.')
+        && (fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        anyhow::bail!("TSTInfo genTime fractional seconds are invalid");
+    }
+    let micros = fraction
+        .bytes()
+        .chain(core::iter::repeat(b'0'))
+        .take(6)
+        .fold(0_u32, |acc, digit| acc * 10 + u32::from(digit - b'0'));
+    let millisecond = micros / 1_000;
+    let sub_millisecond_us = u16::try_from(micros % 1_000)?;
+    let has_sub_microsecond = fraction.bytes().skip(6).any(|byte| byte != b'0');
     let year = i32::try_from(year).map_err(|_| anyhow::anyhow!("TSTInfo year is too large"))?;
     let date = chrono::NaiveDate::from_ymd_opt(year, month, day)
         .ok_or_else(|| anyhow::anyhow!("TSTInfo genTime date is invalid"))?;
     let time = date
         .and_hms_milli_opt(hour, minute, second, millisecond)
         .ok_or_else(|| anyhow::anyhow!("TSTInfo genTime clock is invalid"))?;
-    let epoch_ms = time.and_utc().timestamp_millis();
-    u64::try_from(epoch_ms).map_err(|_| anyhow::anyhow!("TSTInfo genTime predates Unix epoch"))
+    let epoch_ms = u64::try_from(time.and_utc().timestamp_millis())
+        .map_err(|_| anyhow::anyhow!("TSTInfo genTime predates Unix epoch"))?;
+    Ok(ParsedGenTime {
+        text,
+        epoch_ms,
+        sub_millisecond_us,
+        has_sub_microsecond,
+    })
+}
+
+fn parse_accuracy(sequence: DerTlv<'_>) -> anyhow::Result<Rfc3161Accuracy> {
+    let mut accuracy = Rfc3161Accuracy {
+        seconds: 0,
+        millis: 0,
+        micros: 0,
+    };
+    let mut fields = DerReader::new(sequence.value);
+    let mut previous = None;
+    while !fields.is_finished() {
+        let field = fields.read_tlv()?;
+        let order = match field.tag {
+            DER_INTEGER => 0,
+            0x80 => 1,
+            0x81 => 2,
+            _ => anyhow::bail!(
+                "TSTInfo accuracy contains unsupported tag 0x{:02x}",
+                field.tag
+            ),
+        };
+        if previous.is_some_and(|previous| order <= previous) {
+            anyhow::bail!("TSTInfo accuracy fields are duplicated or out of order");
+        }
+        previous = Some(order);
+        let value = field.value;
+        if value.is_empty()
+            || value[0] & 0x80 != 0
+            || (value.len() > 1 && value[0] == 0 && value[1] & 0x80 == 0)
+        {
+            anyhow::bail!("TSTInfo accuracy requires a nonnegative, minimally encoded INTEGER");
+        }
+        let amount = value
+            .iter()
+            .try_fold(0_u64, |acc, &byte| {
+                acc.checked_mul(256)
+                    .and_then(|acc| acc.checked_add(u64::from(byte)))
+            })
+            .ok_or_else(|| anyhow::anyhow!("TSTInfo accuracy exceeds integer range"))?;
+        match field.tag {
+            DER_INTEGER => accuracy.seconds = amount,
+            _ if !(1..=999).contains(&amount) => {
+                anyhow::bail!("TSTInfo accuracy millis and micros must be between 1 and 999");
+            }
+            0x80 => accuracy.millis = u16::try_from(amount)?,
+            _ => accuracy.micros = u16::try_from(amount)?,
+        }
+    }
+    Ok(accuracy)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -573,6 +676,9 @@ struct ParsedTstInfo {
     message_imprint_sha256: [u8; 32],
     serial_number_hex: String,
     issued_at: Timestamp,
+    gen_time: String,
+    accuracy: Option<Rfc3161Accuracy>,
+    action_evidence_existed_by: Option<Timestamp>,
     nonce_hex: String,
 }
 
@@ -629,19 +735,29 @@ fn parse_tst_info(tst_info_der: &[u8]) -> anyhow::Result<ParsedTstInfo> {
     if gen_time.tag != DER_GENERALIZED_TIME {
         anyhow::bail!("TSTInfo genTime must be GeneralizedTime");
     }
-    let issued_at = Timestamp::new(parse_generalized_time_ms(gen_time.value)?, 0);
+    let gen_time = parse_generalized_time(gen_time.value)?;
+    let issued_at = Timestamp::new(gen_time.epoch_ms, 0);
+    let mut accuracy = None;
     let mut nonce_hex = None;
+    let mut previous = None;
     while !fields.is_finished() {
         let field = fields.read_tlv()?;
-        match field.tag {
-            DER_SEQUENCE | DER_BOOLEAN | 0xa0 | 0xa1 => {}
-            DER_INTEGER => {
-                if nonce_hex.is_some() {
-                    anyhow::bail!("TSTInfo contains multiple nonce integers");
-                }
-                nonce_hex = Some(hex::encode(parse_positive_integer_bytes(field)?));
-            }
+        let order = match field.tag {
+            DER_SEQUENCE => 0,
+            DER_BOOLEAN => 1,
+            DER_INTEGER => 2,
+            0xa0 => 3,
+            0xa1 => 4,
             _ => anyhow::bail!("TSTInfo contains unsupported field tag 0x{:02x}", field.tag),
+        };
+        if previous.is_some_and(|previous| order <= previous) {
+            anyhow::bail!("TSTInfo optional fields are duplicated or out of order");
+        }
+        previous = Some(order);
+        match field.tag {
+            DER_SEQUENCE => accuracy = Some(parse_accuracy(field)?),
+            DER_INTEGER => nonce_hex = Some(hex::encode(parse_positive_integer_bytes(field)?)),
+            _ => {}
         }
     }
     let nonce_hex = nonce_hex.ok_or_else(|| anyhow::anyhow!("TSTInfo nonce is missing"))?;
@@ -650,6 +766,11 @@ fn parse_tst_info(tst_info_der: &[u8]) -> anyhow::Result<ParsedTstInfo> {
         message_imprint_sha256,
         serial_number_hex,
         issued_at,
+        gen_time: gen_time.text.to_owned(),
+        accuracy,
+        action_evidence_existed_by: accuracy
+            .map(|accuracy| gen_time.evidence_upper_bound(accuracy))
+            .transpose()?,
         nonce_hex,
     })
 }
@@ -1142,6 +1263,9 @@ fn verify_timestamp_token_with_optional_trust_anchors(
     };
     Ok(Rfc3161VerifiedTimestamp {
         issued_at: tst_info.issued_at,
+        gen_time: tst_info.gen_time,
+        accuracy: tst_info.accuracy,
+        action_evidence_existed_by: tst_info.action_evidence_existed_by,
         subject_hash: expected_subject_hash,
         message_imprint_sha256_hex: hex::encode(tst_info.message_imprint_sha256),
         token_der_base64: BASE64_STANDARD.encode(token_der),
@@ -2087,38 +2211,186 @@ mod tests {
         );
 
         assert!(
-            parse_generalized_time_ms(b"20260627120000")
+            parse_generalized_time(b"20260627120000")
                 .unwrap_err()
                 .to_string()
                 .contains("end in Z")
         );
         assert!(
-            parse_generalized_time_ms(b"20260627120000.badZ")
+            parse_generalized_time(b"20260627120000.badZ")
                 .unwrap_err()
                 .to_string()
                 .contains("fractional seconds")
         );
         assert!(
-            parse_generalized_time_ms(b"20261327120000Z")
+            parse_generalized_time(b"20261327120000Z")
                 .unwrap_err()
                 .to_string()
                 .contains("date")
         );
         assert!(
-            parse_generalized_time_ms(b"20260627250000Z")
+            parse_generalized_time(b"20260627250000Z")
                 .unwrap_err()
                 .to_string()
                 .contains("clock")
         );
 
         assert_eq!(
-            parse_generalized_time_ms(b"20260627120000.7Z").unwrap(),
+            parse_generalized_time(b"20260627120000.7Z")
+                .unwrap()
+                .epoch_ms,
             1_782_561_600_700
         );
         assert_eq!(
-            parse_generalized_time_ms(b"20260627120000.7899Z").unwrap(),
+            parse_generalized_time(b"20260627120000.7899Z")
+                .unwrap()
+                .epoch_ms,
             1_782_561_600_789
         );
+    }
+
+    fn tst_info_with_time(gen_time: &[u8], encoded_accuracy: Option<&[u8]>) -> Vec<u8> {
+        let sha256_oid = der_oid(RFC3161_SHA256_ALGORITHM_OID).unwrap();
+        let imprint = der_sequence(
+            &[
+                der_sequence(&sha256_oid),
+                der_tlv(DER_OCTET_STRING, &[0; 32]),
+            ]
+            .concat(),
+        );
+        let mut fields = [
+            der_integer_from_u8(1),
+            der_oid("2.999.897.1").unwrap(),
+            imprint,
+            der_integer_from_u8(2),
+            der_tlv(DER_GENERALIZED_TIME, gen_time),
+        ]
+        .concat();
+        if let Some(accuracy) = encoded_accuracy {
+            fields.extend_from_slice(accuracy);
+        }
+        fields.extend(der_integer_from_u8(3));
+        der_sequence(&fields)
+    }
+
+    #[test]
+    fn timestamp_accuracy_and_sub_millisecond_precision_round_up_once() {
+        let time = b"20260627120000.789912345Z";
+        let nominal = 1_782_561_600_789;
+        let without_accuracy = parse_tst_info(&tst_info_with_time(time, None)).unwrap();
+        assert_eq!(without_accuracy.gen_time.as_bytes(), time);
+        assert_eq!(without_accuracy.issued_at, Timestamp::new(nominal, 0));
+        assert_eq!(without_accuracy.accuracy, None);
+        assert_eq!(without_accuracy.action_evidence_existed_by, None);
+
+        // RFC 3161 §2.4.2 gives missing components of a present Accuracy zero, unlike an absent Accuracy field.
+        let empty_accuracy =
+            parse_tst_info(&tst_info_with_time(time, Some(&[0x30, 0x00]))).unwrap();
+        assert_eq!(
+            empty_accuracy.accuracy,
+            Some(Rfc3161Accuracy {
+                seconds: 0,
+                millis: 0,
+                micros: 0,
+            })
+        );
+        assert_eq!(
+            empty_accuracy.action_evidence_existed_by,
+            Some(Timestamp::new(nominal + 1, 0))
+        );
+
+        let accuracy = der_sequence(&[0x02, 0x01, 0x01, 0x80, 0x01, 0x02, 0x81, 0x01, 0x58]);
+        let with_accuracy = parse_tst_info(&tst_info_with_time(time, Some(&accuracy))).unwrap();
+        assert_eq!(
+            with_accuracy.accuracy,
+            Some(Rfc3161Accuracy {
+                seconds: 1,
+                millis: 2,
+                micros: 88
+            })
+        );
+        assert_eq!(
+            with_accuracy.action_evidence_existed_by,
+            Some(Timestamp::new(nominal + 1_004, 0))
+        );
+
+        let exact_time = b"20260627120000.789912Z";
+        let exact = parse_tst_info(&tst_info_with_time(exact_time, Some(&accuracy))).unwrap();
+        assert_eq!(
+            exact.action_evidence_existed_by,
+            Some(Timestamp::new(nominal + 1_003, 0))
+        );
+
+        let whole_ms = parse_tst_info(&tst_info_with_time(b"20260627120000.789Z", None)).unwrap();
+        assert_eq!(whole_ms.issued_at, Timestamp::new(nominal, 0));
+        assert_eq!(whole_ms.action_evidence_existed_by, None);
+    }
+
+    #[test]
+    fn timestamp_rejects_malformed_accuracy() {
+        for fields in [
+            &[0x02, 1, 0xff][..],      // negative seconds
+            &[0x02, 2, 0, 1],          // redundant sign octet
+            &[0x80, 1, 0],             // zero milliseconds
+            &[0x81, 2, 3, 0xe8],       // 1,000 microseconds
+            &[0x80, 1, 1, 0x80, 1, 1], // duplicate milliseconds
+            &[0x81, 1, 1, 0x80, 1, 1], // wrong field order
+            &[0x82, 1, 1],             // unknown field
+            &[0x81, 0],                // empty integer
+        ] {
+            let info = tst_info_with_time(b"20260627120000Z", Some(&der_sequence(fields)));
+            assert!(
+                parse_tst_info(&info)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("accuracy")
+            );
+        }
+
+        for (fields, expected_error) in [
+            (
+                &[0x02, 9, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff][..],
+                "genTime plus accuracy exceeds millisecond range",
+            ),
+            (
+                &[0x02, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+                "accuracy exceeds integer range",
+            ),
+        ] {
+            let info = tst_info_with_time(b"20260627120000Z", Some(&der_sequence(fields)));
+            let error = parse_tst_info(&info).unwrap_err();
+            assert!(error.to_string().contains(expected_error), "{error}");
+        }
+    }
+
+    #[test]
+    fn timestamp_rejects_long_form_for_short_accuracy_lengths() {
+        let sequence = [DER_SEQUENCE, 0x81, 3, DER_INTEGER, 1, 1];
+        let field = der_sequence(&[0x80, 0x81, 1, 1]);
+        for accuracy in [sequence.as_slice(), &field] {
+            let info = tst_info_with_time(b"20260627120000Z", Some(accuracy));
+            assert!(
+                parse_tst_info(&info)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("short form")
+            );
+        }
+    }
+
+    #[test]
+    fn timestamp_rejects_leading_zero_in_accuracy_lengths() {
+        let sequence = [&[DER_SEQUENCE, 0x82, 0, 128][..], &[0; 128]].concat();
+        let field = der_sequence(&[&[0x81, 0x82, 0, 128][..], &[0; 128]].concat());
+        for accuracy in [&sequence, &field] {
+            let info = tst_info_with_time(b"20260627120000Z", Some(accuracy));
+            assert!(
+                parse_tst_info(&info)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("leading zero")
+            );
+        }
     }
 
     #[test]
@@ -2192,13 +2464,13 @@ mod tests {
         );
 
         assert!(
-            parse_generalized_time_ms(b"2026062712000AZ")
+            parse_generalized_time(b"2026062712000AZ")
                 .unwrap_err()
                 .to_string()
                 .contains("YYYYMMDDHHMMSSZ")
         );
         assert!(
-            parse_generalized_time_ms(b"19691231235959Z")
+            parse_generalized_time(b"19691231235959Z")
                 .unwrap_err()
                 .to_string()
                 .contains("predates Unix epoch")
