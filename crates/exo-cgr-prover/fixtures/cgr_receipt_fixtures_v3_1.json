@@ -1,9 +1,9 @@
 {
   "envelope": {
-    "binding_digest": "1b1114543e30cb3438e78dd7d57118a22e88a4b8ff702822c38bc0b9e0b591f3",
-    "binding_payload_sha256": "78bbf9cd8d69deccd69012e8dc912c4197e202546b4ec3a6cf3478e1fd119cc8",
+    "binding_digest": "18803e9218f2bb4031ab24a66206e57782171a4163214a364ba04ffa15da62f3",
+    "binding_payload_sha256": "4bb758ccaafbf615600f8bc614ef0b543a84a586c9bdfe76d9a4ebc6b088ab1a",
     "file": "cgr_identity_v3_1_envelope.cbor",
-    "sha256": "a21f8d7b8dead4341945228e4baa9ea51ab48ac19d866c62bb6c7f691d2022ad"
+    "sha256": "6dc286dc2bbb73f7431e066c98882a932135cc85c0b119afdb166c60e6504469"
   },
   "expected_journal": "canonical CBOR of ProofEnvelope::binding_payload(); BLAKE3(journal) == binding_digest",
   "groth16": {
@@ -14,19 +14,19 @@
     "shrink_wrap": "docker (no CUDA on the proving host)"
   },
   "guest": {
-    "elf_bytes": 473876,
-    "elf_sha256": "dedc1ca24e7ce3830557fb86d015ef5e6e84aae11907cc267b07c00877f17c89",
-    "image_id": "c5df75ab0e6978a0f4531b5a23c8845b4860a0ae25139b38e6cf87f65e234112",
+    "elf_bytes": 474056,
+    "elf_sha256": "7116decfe11f9ae556294991a8ae006c1f62ae712e074c00e82718ac7a062c53",
+    "image_id": "99e5ac563b5dcb7ff1d8f473e1956c92a12b57ae794a925c665e86b24567c8ed",
     "image_id_file": "cgr_guest_image_id.hex",
     "image_id_words": [
-      2876628933,
-      2692245774,
-      1511740404,
-      1535428643,
-      2929745992,
-      949687077,
-      4136095718,
-      306258782
+      1454171545,
+      2144034107,
+      1945426161,
+      2456589793,
+      2924948385,
+      1553091193,
+      2995150438,
+      3989333829
     ]
   },
   "legacy_rejection_fixtures": [
@@ -42,44 +42,44 @@
   "lockfiles": [
     {
       "path": "Cargo.lock",
-      "sha256": "5ed78ce86c00103299abc950dc2a0c49d59c6ea937707445b9726c2896541863"
+      "sha256": "62e45c0346e8be232b0c30744f26167d2990105540304d36ec4f6f1c8b338ce3"
     },
     {
       "path": "crates/exo-cgr-methods/guest/Cargo.lock",
-      "sha256": "5ea5fad73d751d8ac9c98d706acf2ae204340f2fe1349a27588c56192f0b1e05"
+      "sha256": "31ce408bd40da902c2dcf46400a68c3064bb4200ab893a7a9c23de08a22825cb"
     },
     {
       "path": "crates/exo-cgr-prover/Cargo.lock",
-      "sha256": "1586e899c7a2fe61e2da2e2a6f35f4531b1ee8441f0e3c427949ab5ffa9fc3e6"
+      "sha256": "76cefaf416ac265124d5eb2ff0c4e0cd1d84d20aa6b64c3485b01cd1fdb3b034"
     }
   ],
   "note": "Fresh proof bytes vary between runs; the guest image id, statement, envelope and verified outcome must not.",
   "receipts": [
     {
-      "bytes": 317198,
+      "bytes": 317218,
       "file": "cgr_identity_v3_1_composite_receipt.cbor",
       "format": "composite",
       "journal_is_binding_payload": true,
       "prover": "ipc",
       "receipt_variant": "Composite",
-      "sha256": "beab1dbe88190cf9d762652dcb5f6f527ecd920c758328ebd8723af013747a4f"
+      "sha256": "d003e310b476b60cb6d53c38ce72142771c39151cfb563d0fd836f0e7ee1ecf7"
     },
     {
-      "bytes": 3289,
+      "bytes": 3291,
       "file": "cgr_identity_v3_1_groth16_receipt.cbor",
       "format": "groth16",
       "journal_is_binding_payload": true,
       "prover": "ipc",
       "receipt_variant": "Groth16",
-      "sha256": "4d56aba85e12c24ee007a26b67a54c4a1710a6a1f9b7c93aee01c710109f0876"
+      "sha256": "2bcd12c9a3a613e8518db99835e605108804441c70fe6343e65f732b607cc64b"
     }
   ],
   "schema": "exochain.cgr_receipt_fixtures.v1",
   "source": {
-    "commit": "d771fe756d70b25b56f5629976064dddeae829aa",
+    "commit": "9fda166111e8d0faaba7c05738143b6c9a540116",
     "modified_tracked_paths_outside_fixtures": [],
     "note": "tree is `git rev-parse HEAD^{tree}` of the generating checkout and identifies the source exactly, independent of commit signing; commit is informational. The generator refuses tracked modifications outside crates/exo-cgr-prover/fixtures/.",
-    "tree": "6bf46d2e4a6efc16c5acc98dd37e24a2a8f2fd68"
+    "tree": "69c0edcbde3d8eab9a47ddecb6e911454d4e513f"
   },
   "statement": {
     "combinator": "Identity",
