@@ -8,8 +8,12 @@ fail() {
 
 workflow=".github/workflows/ci.yml"
 
+# Prints matching lines. grep exits 0 on a match and 1 on no match; any other
+# status (an unreadable or missing path, a missing or killed grep) means the
+# scan did not complete, and that fails the check.
 scan_gap_stubs() {
-  grep -rEn \
+  local out status=0
+  out=$(grep -rEn \
     "(STUB.*GAP-0[0-9][0-9]|GAP-0[0-9][0-9].*STUB)" \
     --include='*.rs' \
     --include='*.ts' \
@@ -18,7 +22,24 @@ scan_gap_stubs() {
     --include='*.jsx' \
     --include='*.mjs' \
     --include='*.py' \
-    "$@" 2>/dev/null || true
+    "$@") || status=$?
+  case "$status" in
+    0) printf '%s\n' "$out" ;;
+    1) ;;
+    *) fail "GAP stub scan did not complete (grep exit $status)" ;;
+  esac
+}
+
+# Check that every expected root exists before scanning, so a missing root is
+# reported by name. To drop a root, remove it from gap_stub_scan_roots on
+# purpose.
+gap_stub_scan_roots=(crates packages web/src)
+
+require_scan_roots() {
+  local root
+  for root in "$@"; do
+    [ -e "$root" ] || fail "expected scan root is missing: $root"
+  done
 }
 
 grep -F "bash tools/test_gap_stub_ci_guard.sh" "$workflow" >/dev/null \
@@ -43,7 +64,18 @@ for expected in "StubFixture.tsx" "lib.rs" "index.js"; do
   fi
 done
 
-matches="$(scan_gap_stubs crates packages web/src)"
+if (scan_gap_stubs "$tmp_dir/crates" "$tmp_dir/missing-root") >/dev/null 2>&1; then
+  fail "scan did not fail when grep could not read a root"
+fi
+
+if (require_scan_roots "$tmp_dir/crates" "$tmp_dir/missing-root") 2>/dev/null; then
+  fail "scan root check did not reject a missing root"
+fi
+(require_scan_roots "$tmp_dir/crates" "$tmp_dir/packages" "$tmp_dir/web/src") \
+  || fail "scan root check rejected roots that exist"
+
+require_scan_roots "${gap_stub_scan_roots[@]}"
+matches="$(scan_gap_stubs "${gap_stub_scan_roots[@]}")"
 if [ -n "$matches" ]; then
   echo "::error::GAP stubs remain in code:"
   echo "$matches"
