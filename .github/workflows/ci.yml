@@ -299,6 +299,11 @@ jobs:
         run: cargo audit --deny unsound --deny unmaintained
       - name: Audit ignore policy stays current
         run: bash tools/test_audit_ignore_policy.sh
+      - name: Advisory exception expiry boundary
+        # Runs even while another advisory keeps the steps above red, so the
+        # hosted log always shows the last-day pass and next-day refusal.
+        if: ${{ !cancelled() }}
+        run: bash tools/test_audit_expiry_boundary.sh audit
 
   # -----------------------------------------------------------------------
   # Gate 7: Deny (license + advisory compliance)
@@ -327,6 +332,10 @@ jobs:
         run: cargo deny --log-level warn --manifest-path ./Cargo.toml --all-features check
       - name: Workspace dependency exact pin guard
         run: bash tools/test_security_critical_dependencies_pinned.sh
+      - name: Advisory exception expiry boundary
+        # Runs even while an open advisory keeps the check above red.
+        if: ${{ !cancelled() }}
+        run: bash tools/test_audit_expiry_boundary.sh deny
 
   # -----------------------------------------------------------------------
   # Gate 8: Documentation (must build without warnings)
