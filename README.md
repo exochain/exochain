@@ -357,6 +357,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full judicial build workflow.
 1. **Safety**: No PII on ledger. No admins. No floating-point arithmetic.
 2. **Quality**: No Clippy warnings in production code. All CI quality gates must pass.
 3. **Process**: All PRs should map to a Spec requirement. See [AGENTS.md](AGENTS.md) for AI-assisted development.
+4. **Docs**: Every pull request to `main` must update [README.md](README.md) and [CHANGELOG.md](CHANGELOG.md). The `docs-gate` CI check enforces this. Use the `skip-docs-gate` label only when that requirement cannot reasonably be met, and explain why in the pull request.
 
 ## Post-Quantum Cryptography
 
