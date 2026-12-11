@@ -17,8 +17,16 @@
 # Structured expiry deadlines for time-limited advisory exceptions.
 # Neither cargo-audit 0.22 nor cargo-deny 0.19.2 supports an `expires` key in
 # its native ignore schema, so deadlines are declared here and enforced in
-# both Gate 6 and Gate 7 via tools/test_audit_ignore_policy.sh.
+# Gate 6 via tools/test_audit_ignore_policy.sh, and in Gate 7 through
+# tools/test_security_critical_dependencies_pinned.sh (--expiry-only).
+# An optional `disposition` path must name an existing non-empty file.
 
 [exceptions.RUSTSEC-2026-0534]
 expires = "2027-01-31"
 tracking_issue = "https://github.com/exochain/exochain/issues/922"
+
+[exceptions.RUSTSEC-2026-0620]
+expires = "2027-01-04"
+tracking_issue = "https://github.com/exochain/exochain/issues/928"
+owner = "tazmon95"
+disposition = "docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md"

@@ -55,6 +55,8 @@
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
 #[cfg(not(target_os = "zkvm"))]
+pub mod cgr_guest_image;
+#[cfg(not(target_os = "zkvm"))]
 pub mod circuit;
 pub mod envelope;
 pub mod error;

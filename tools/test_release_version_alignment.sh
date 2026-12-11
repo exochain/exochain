@@ -198,8 +198,8 @@ for manifest_path in all_manifests:
         tomllib.loads(manifest_path.read_text(encoding="utf-8")),
     )
 
-if first_party_pin_count != 164:
-    fail(f"found {first_party_pin_count} exact first-party dependency pins, expected 164")
+if first_party_pin_count != 165:
+    fail(f"found {first_party_pin_count} exact first-party dependency pins, expected 165")
 
 expected_lock_counts = {
     "Cargo.lock": 33,
