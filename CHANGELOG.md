@@ -89,6 +89,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Composite receipts are not deliverable to `exochain_verify_cgr_proof` over
   MCP; tests pin that refusal. Groth16 receipts fit and verify end to end over
   MCP. Raising the cap is a separate decision.
+- Locks `ark-crypto-primitives` `0.5.1` in the workspace lock, the CGR guest
+  lock and the CGR prover lock for `RUSTSEC-2026-0664` (`MultiPath::verify`
+  accepted Merkle multi-proofs in which only the first opening was valid;
+  patched in `^0.5.1`). The crate is transitive, via `ark-groth16` and
+  `risc0-groth16` from `risc0-zkvm` `3.1.0`; no manifest or pin changes. The
+  audit ignore list is unchanged and no new exception is added. The committed
+  receipt fixtures are not regenerated.
 
 ## [0.3.1] - 2026-10-23
 
