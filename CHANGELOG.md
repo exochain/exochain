@@ -94,8 +94,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted Merkle multi-proofs in which only the first opening was valid;
   patched in `^0.5.1`). The crate is transitive, via `ark-groth16` and
   `risc0-groth16` from `risc0-zkvm` `3.1.0`; no manifest or pin changes. The
-  audit ignore list is unchanged and no new exception is added. The committed
-  receipt fixtures are not regenerated.
+  audit ignore list is unchanged and no new exception is added. The guest lock
+  change rebuilds the CGR guest with image id
+  `99e5ac563b5dcb7ff1d8f473e1956c92a12b57ae794a925c665e86b24567c8ed`
+  (previously `c5df75ab0e6978a0f4531b5a23c8845b4860a0ae25139b38e6cf87f65e234112`), so
+  `CGR_GUEST_IMAGE_ID_WORDS` is updated and the Composite and Groth16 receipt
+  fixtures, the v3.1 envelope and the fixture manifest are regenerated together
+  from the rebuilt guest. The reviewed release SBOM corpus digest is refreshed
+  for the lock change.
 
 ## [0.3.1] - 2026-10-23
 
