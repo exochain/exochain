@@ -120,6 +120,15 @@ fi
 if (require_scan_roots "$stale_ref_fixture_dir" "$stale_ref_fixture_dir/missing-root") 2>/dev/null; then
   fail "scan root check did not reject a missing root"
 fi
+# It must also fail when grep is not installed. Run it with a PATH that holds no
+# programs and require exit status 127 in the scan's own message.
+mkdir "$stale_ref_fixture_dir/empty-path"
+if no_scanner_out=$(PATH="$stale_ref_fixture_dir/empty-path" \
+  stale_ref_hits "exo-fixture/src/removed.rs" "$stale_ref_fixture_dir/doc.md" 2>&1); then
+  fail "stale reference scan passed with grep missing"
+fi
+[[ "$no_scanner_out" == *"stale reference scan did not complete (grep exit 127)"* ]] \
+  || fail "stale reference scan did not name grep when it was missing: $no_scanner_out"
 rm -rf "$stale_ref_fixture_dir"
 
 require_scan_roots "${stale_ref_scan_roots[@]}"

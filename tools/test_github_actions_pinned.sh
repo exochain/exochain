@@ -59,6 +59,14 @@ printf '%s\n' "      - uses: example/action@v1" >"$uses_fixture_dir/workflow.yml
 if (uses_lines "$uses_fixture_dir/missing.yml") >/dev/null 2>&1; then
   fail "action pin scan did not fail on a missing workflow file"
 fi
+# It must also fail when grep is not installed. Run it with a PATH that holds no
+# programs and require exit status 127 in the scan's own message.
+mkdir "$uses_fixture_dir/empty-path"
+if no_scanner_out=$(PATH="$uses_fixture_dir/empty-path" uses_lines "$uses_fixture_dir/workflow.yml" 2>&1); then
+  fail "action pin scan passed with grep missing"
+fi
+[[ "$no_scanner_out" == *"action pin scan did not complete"*"(grep exit 127)"* ]] \
+  || fail "action pin scan did not name grep when it was missing: $no_scanner_out"
 rm -rf "$uses_fixture_dir"
 
 violations=()

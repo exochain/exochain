@@ -74,6 +74,15 @@ fi
 (require_scan_roots "$tmp_dir/crates" "$tmp_dir/packages" "$tmp_dir/web/src") \
   || fail "scan root check rejected roots that exist"
 
+# The scan must fail when grep is not installed. Run it with a PATH that holds
+# no programs and require exit status 127 in the scan's own message.
+mkdir "$tmp_dir/empty-path"
+if no_scanner_out=$(PATH="$tmp_dir/empty-path" scan_gap_stubs "$tmp_dir/crates" 2>&1); then
+  fail "scan passed with grep missing"
+fi
+[[ "$no_scanner_out" == *"GAP stub scan did not complete (grep exit 127)"* ]] \
+  || fail "scan did not name grep when it was missing: $no_scanner_out"
+
 require_scan_roots "${gap_stub_scan_roots[@]}"
 matches="$(scan_gap_stubs "${gap_stub_scan_roots[@]}")"
 if [ -n "$matches" ]; then

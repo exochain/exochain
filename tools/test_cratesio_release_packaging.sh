@@ -466,6 +466,25 @@ if (cd "$selector_repo" && require_selector_roots stale missing-root) 2>/dev/nul
   fail "selector scan root check did not reject a missing root"
 fi
 
+# The root check and the scans must fail when git is not installed. Run them with
+# a PATH that holds no programs and require exit status 127, and git by name, in
+# the check's own message.
+empty_path="$fixture_dir/empty-path"
+mkdir "$empty_path"
+if no_scanner_out=$(cd "$selector_repo" && PATH="$empty_path" require_selector_roots current 2>&1); then
+  fail "selector scan root check passed with git missing"
+fi
+[[ "$no_scanner_out" == *"selector scan"*"(git exit 127)"* ]] \
+  || fail "selector scan root check did not name git when it was missing: $no_scanner_out"
+for selector_pattern in "$stale_package_selector_pattern" "$stale_feature_selector_pattern"; do
+  if no_scanner_out=$(cd "$selector_repo" && PATH="$empty_path" \
+    reject_selector_matches "fixture selector scan" "$selector_pattern" -- current 2>&1); then
+    fail "selector scan passed with git missing: $selector_pattern"
+  fi
+  [[ "$no_scanner_out" == *"selector scan"*"(git exit 127)"* ]] \
+    || fail "selector scan did not name git when it was missing: $no_scanner_out"
+done
+
 require_selector_roots "${selector_scan_roots[@]}"
 
 reject_selector_matches \
