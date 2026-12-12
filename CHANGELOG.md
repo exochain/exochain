@@ -93,7 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lock and the CGR prover lock for `RUSTSEC-2026-0664` (`MultiPath::verify`
   accepted Merkle multi-proofs in which only the first opening was valid;
   patched in `^0.5.1`). The crate is transitive, via `ark-groth16` and
-  `risc0-groth16` from `risc0-zkvm` `3.1.0`; no manifest or pin changes. The
+  `risc0-groth16` from `risc0-zkvm` `3.1.0`; no Cargo.toml changes. The
   audit ignore list is unchanged and no new exception is added. The guest lock
   change rebuilds the CGR guest with image id
   `99e5ac563b5dcb7ff1d8f473e1956c92a12b57ae794a925c665e86b24567c8ed`
