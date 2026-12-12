@@ -151,8 +151,10 @@ overclaim_scan_exclude="docs/superpowers/plans/2026-07-08-llm-usage-receipt-exte
 
 # overclaim_scan_commit: the commit HEAD resolves to; the scan reads its tree.
 overclaim_scan_commit() {
-  git rev-parse --verify --quiet 'HEAD^{commit}' \
-    || fail "overclaim scan cannot resolve the checked-out commit"
+  local status=0
+  git rev-parse --verify --quiet 'HEAD^{commit}' || status=$?
+  ((status == 0)) \
+    || fail "overclaim scan cannot resolve the checked-out commit (git exit $status)"
 }
 
 require_overclaim_roots() {

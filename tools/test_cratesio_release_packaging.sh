@@ -338,8 +338,10 @@ selector_scan_roots=(.github tools crates Dockerfile deploy)
 
 # selector_scan_commit: the commit HEAD resolves to; every scan reads its tree.
 selector_scan_commit() {
-  git rev-parse --verify --quiet 'HEAD^{commit}' \
-    || fail "selector scan cannot resolve the checked-out commit"
+  local status=0
+  git rev-parse --verify --quiet 'HEAD^{commit}' || status=$?
+  ((status == 0)) \
+    || fail "selector scan cannot resolve the checked-out commit (git exit $status)"
 }
 
 require_selector_roots() {
