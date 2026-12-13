@@ -151,8 +151,10 @@ overclaim_scan_exclude="docs/superpowers/plans/2026-07-08-llm-usage-receipt-exte
 
 # overclaim_scan_commit: the commit HEAD resolves to; the scan reads its tree.
 overclaim_scan_commit() {
-  git rev-parse --verify --quiet 'HEAD^{commit}' \
-    || fail "overclaim scan cannot resolve the checked-out commit"
+  local status=0
+  git rev-parse --verify --quiet 'HEAD^{commit}' || status=$?
+  ((status == 0)) \
+    || fail "overclaim scan cannot resolve the checked-out commit (git exit $status)"
 }
 
 require_overclaim_roots() {
@@ -272,6 +274,35 @@ fi
 if (cd "$overclaim_repo" && require_overclaim_roots claims untracked) 2>/dev/null; then
   fail "overclaim scan root check accepted a root that is not in the committed tree"
 fi
+
+# The root check and the scan must fail when git is not installed, and the
+# subject filter must fail when grep is not installed. A PATH that holds no
+# programs covers git. For grep, use a PATH that holds only the other programs
+# the scan needs, so the first stage finds its match and the filter is reached.
+# Require exit status 127, and the scanner by name, in the scan's own message.
+overclaim_path_dir=$(mktemp -d)
+mkdir "$overclaim_path_dir/empty" "$overclaim_path_dir/no-grep"
+for tool in git mktemp cat rm; do
+  printf '#!%s\nexec "%s" "$@"\n' "$BASH" "$(command -v "$tool")" >"$overclaim_path_dir/no-grep/$tool"
+  chmod +x "$overclaim_path_dir/no-grep/$tool"
+done
+if overclaim_out=$(cd "$overclaim_repo" && PATH="$overclaim_path_dir/empty" require_overclaim_roots clean 2>&1); then
+  fail "overclaim scan root check passed with git missing"
+fi
+[[ "$overclaim_out" == *"overclaim scan"*"(git exit 127)"* ]] \
+  || fail "overclaim scan root check did not name git when it was missing: $overclaim_out"
+if overclaim_out=$(cd "$overclaim_repo" && PATH="$overclaim_path_dir/empty" overclaim_lines -- clean 2>&1); then
+  fail "overclaim scan passed with git missing"
+fi
+[[ "$overclaim_out" == *"overclaim scan"*"(git exit 127)"* ]] \
+  || fail "overclaim scan did not name git when it was missing: $overclaim_out"
+if overclaim_out=$(cd "$overclaim_repo" && PATH="$overclaim_path_dir/no-grep" overclaim_lines -- claims 2>&1); then
+  fail "overclaim subject filter passed with grep missing"
+fi
+[[ "$overclaim_out" == *"subject filter"*"(grep exit 127)"* ]] \
+  || fail "overclaim subject filter did not name grep when it was missing: $overclaim_out"
+rm -rf "$overclaim_path_dir"
+
 chmod 600 "$overclaim_repo/claims/claim.md"
 rm -rf "$overclaim_repo" "$overclaim_shim_dir"
 

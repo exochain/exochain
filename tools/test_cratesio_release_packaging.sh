@@ -338,8 +338,10 @@ selector_scan_roots=(.github tools crates Dockerfile deploy)
 
 # selector_scan_commit: the commit HEAD resolves to; every scan reads its tree.
 selector_scan_commit() {
-  git rev-parse --verify --quiet 'HEAD^{commit}' \
-    || fail "selector scan cannot resolve the checked-out commit"
+  local status=0
+  git rev-parse --verify --quiet 'HEAD^{commit}' || status=$?
+  ((status == 0)) \
+    || fail "selector scan cannot resolve the checked-out commit (git exit $status)"
 }
 
 require_selector_roots() {
@@ -465,6 +467,25 @@ fi
 if (cd "$selector_repo" && require_selector_roots stale missing-root) 2>/dev/null; then
   fail "selector scan root check did not reject a missing root"
 fi
+
+# The root check and the scans must fail when git is not installed. Run them with
+# a PATH that holds no programs and require exit status 127, and git by name, in
+# the check's own message.
+empty_path="$fixture_dir/empty-path"
+mkdir "$empty_path"
+if no_scanner_out=$(cd "$selector_repo" && PATH="$empty_path" require_selector_roots current 2>&1); then
+  fail "selector scan root check passed with git missing"
+fi
+[[ "$no_scanner_out" == *"selector scan"*"(git exit 127)"* ]] \
+  || fail "selector scan root check did not name git when it was missing: $no_scanner_out"
+for selector_pattern in "$stale_package_selector_pattern" "$stale_feature_selector_pattern"; do
+  if no_scanner_out=$(cd "$selector_repo" && PATH="$empty_path" \
+    reject_selector_matches "fixture selector scan" "$selector_pattern" -- current 2>&1); then
+    fail "selector scan passed with git missing: $selector_pattern"
+  fi
+  [[ "$no_scanner_out" == *"selector scan"*"(git exit 127)"* ]] \
+    || fail "selector scan did not name git when it was missing: $no_scanner_out"
+done
 
 require_selector_roots "${selector_scan_roots[@]}"
 
