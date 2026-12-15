@@ -268,7 +268,7 @@ decided.
 
 | Findings | Earlier state | Resolved as | Still open |
 | --- | --- | --- | --- |
-| F-3, F-17 | Decision Forum crate: four options pending | Retained in the core with its API and WASM consumers (part 2's option A). Options that remove it are withdrawn | The read of the crate that part 2 attached to option A; whether `web/` and the other groups below count as consumers |
+| F-3, F-17 | Decision Forum crate: four options pending | Retained in the core with its API and WASM consumers (part 2's option A). Options that remove it are withdrawn | The read of the crate that part 2 attached to option A; the decisions on `web/` and the other three groups below |
 | F-12 (0dentity) | Relocate or keep, pending | Retained as a supported core capability | ExoForge and Telegram, which the direction does not name |
 | F-1, F-2 | Feature and dependency changes proposed or pending | The supported production feature selection stays: `exo-gatekeeper` keeps `runtime` as its default, and `exo-api` with it | Whether F-1's manifest patch happens at all. It may not change default behaviour |
 | F-5 | Economy: three options pending | Option A for this split. Making economy optional is [#902](https://github.com/exochain/exochain/issues/902), validated separately | The names in F-13, which the direction does not address |
@@ -299,8 +299,9 @@ Four pending groups depend on how far "consumers" and "workflows" reach,
 and stay pending: `web/` (84 paths, the Decision Forum web UI),
 `tools/sybil-cli/` (16), `tools/syntaxis/` (12) and `docs/decision-forum/`
 (5). The direction's capability table names "API/WASM consumers", which
-would leave all four out; that reading is this record's and needs
-confirming before any of them is omitted.
+would leave all four out; that was this record's reading. The
+[2026-12-15 re-review](#technical-re-review-2026-12-15) answers it: all
+four belong in the preservation review.
 
 ### Items that need a named person or an executed job
 
@@ -315,6 +316,9 @@ each needs but cannot assign it.
 | Deployment ownership | F-36 | A named owner and a node deployment that does not run through LiveSafe |
 | Repository identity | F-47, F-48 | Durable mappings for issues, pull requests, commits, packages and release evidence. Reusing the old name [ends GitHub's redirects](https://docs.github.com/en/repositories/creating-and-managing-repositories/renaming-a-repository) |
 | A passing core | F-40 | The whole retained test matrix on the extracted candidate, whatever files changed, recorded by completed test step and not by job badge |
+
+Owners for the test transfers and the deployment were proposed on
+2026-12-15; see the [re-review](#technical-re-review-2026-12-15).
 
 On F-40: the [sibling-removal run](https://github.com/exochain/exochain/issues/904#issuecomment-7316366561)
 at `c1d31088` has now been made, and it failed. It confirmed F-34, and
@@ -342,22 +346,70 @@ source.
 ### Does the audit still apply to current `main`?
 
 The audited commit stays `e6ecf438`. It was compared with `main` at
-`195e5a60` on 2026-12-10: 153 files differ, 11 of them new, none removed
-or renamed, so `main` tracks 3,186 paths. The new files are
-`.cargo/audit-expiry.toml` and ten under `crates/exo-verify/`, all in
-groups proposed to be copied. This was a check of the differences, not a
-re-audit; line numbers in parts 1 to 6 are for `e6ecf438`.
+`195e5a60` on 2026-12-10, and again at `1cd1af20` on 2026-12-15, after
+[#939](https://github.com/exochain/exochain/pull/939) merged. At `1cd1af20`
+178 files differ, 21 of them new, none removed or renamed, so `main` tracks
+3,196 paths. Eleven of the new files were there at `195e5a60`:
+`.cargo/audit-expiry.toml` and ten under `crates/exo-verify/`. #939 added
+the other ten: six under `crates/exo-cgr-prover/`, one under
+`crates/exo-proofs/`, two guards under `tools/` and one advisory record
+under `docs/audit/`.
+This was a check of the differences, not a re-audit; line numbers in
+parts 1 to 6 are for `e6ecf438`.
 
-| Findings | Change since the audit |
+| Findings | Change since the audit, at `1cd1af20` |
 | --- | --- |
 | F-1, F-2, F-3, F-10 (`exo-api`), F-11 (migrations), F-12 (`exoforge.rs`), F-17, F-20 | None in the files that carry them |
+| F-8, F-49 | #939 adds a second set of CGR proof fixtures, with a record of how they were generated (`cgr_receipt_fixtures_v3_1.json`). It keeps the two original files as rejection fixtures; those still have no generation record. Tests in `exo-proofs` and `exo-node` still read the folder |
 | F-9 | Control flow reformatted; the bound identifiers are unchanged |
-| F-31 | The advisories seen then were handled in [#914](https://github.com/exochain/exochain/pull/914), and the [run at `195e5a60`](https://github.com/exochain/exochain/actions/runs/45750851054) passed. Later advisories are handled in [#939](https://github.com/exochain/exochain/pull/939), open |
+| F-31 | The advisories seen then were handled in [#914](https://github.com/exochain/exochain/pull/914), and the [run at `195e5a60`](https://github.com/exochain/exochain/actions/runs/45750851054) passed. #939 handled the advisories that followed, one of them (RUSTSEC-2026-0620) by a time-limited exception with a [written disposition](https://github.com/exochain/exochain/blob/1cd1af2012221bf156a74ab0480795c89a415c46/docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md). Gates 6 and 7 fail again at `1cd1af20` on RUSTSEC-2026-0664; [#941](https://github.com/exochain/exochain/pull/941) is the fix, open |
 | F-38 | Both node and root images moved to Rust 1.98.1, the declared minimum moved from 1.85 to 1.94.0, and Gate 24 now tests it. `release.yml` was not re-read |
 
-**This check has to be repeated.** The direction asks for the final
-integrated source, and that does not exist yet: #903 has no preparation
+**This check has to be repeated.** #941 is not merged. The direction asks
+for the final integrated source, and that does not exist yet: #903 has no preparation
 branch and #893 is not reconciled with `main`.
+
+### Technical re-review, 2026-12-15
+
+A [second comment](https://github.com/exochain/exochain/pull/915#issuecomment-7748296689)
+posted at Bob Stewart's direction answers the two questions this record
+left open. It calls itself technical recommendations, and says it does not
+assign people, ratify findings, approve this pull request or clear the
+requested-changes review.
+So the four groups stay pending, `proposed-omissions.tsv` still shows the
+audit's original proposal, and every register row stays `open`.
+
+**The four path groups.** Where each component goes is to be decided by
+what it does and what depends on it, with no blanket omission or copy.
+
+| Group | Recommended place | What has to survive |
+| --- | --- | --- |
+| `web/` | A separately maintained project, as an API consumer of the core | The contracts and representative fixtures stay in core. The real client is shown working with its pinned backend before any coverage goes, including the `web/src` input to `tools/test_gap_stub_ci_guard.sh` |
+| `tools/sybil-cli/` | A supported adjacent tool | `tools/test_sybil_cli_secret_boundaries.sh` moves with it, and an integration check that runs is kept. Simulated anchoring is told apart from live evidence |
+| `tools/syntaxis/` | Core, for this split, with its required tests | Gate 9 runs its boundary test through `tools/test_syntaxis_workflow_input_boundary.sh`. F-25 stays open for a licence decision |
+| `docs/decision-forum/` | Normative contracts, governance rules and required evidence in core; user-facing material may follow its product | `tools/check_systemic_integrity_claims.sh` reads `SYSTEM-DOCUMENTATION.md` and `USER-MANUAL.md`, and fails if either is missing. Those checks stay until equivalent jobs run where the files go |
+
+**Proposed owners, subject to their acceptance.**
+
+| Item | Findings | Proposal |
+| --- | --- | --- |
+| Test transfers | F-15, F-16, F-33, F-34, F-35 | John leads the #903 implementation and owns the replacement jobs until named owners accept them. Max is the proposed core CI maintainer. Walley reconciles each original assertion to its successor, owner, commit, executed job, result and remaining gap. Gateway behaviour and retained lockfile checks stay in core; product-source assertions and the LiveSafe lockfile check move to the builds that own them |
+| Node deployment | F-36 | John leads. Robert is the proposed Operations maintainer for independent acceptance. Bob keeps oversight of repository access and production permissions. It closes when the node and LiveSafe are shown in staging to deploy and roll back independently |
+
+**The web client and the gateway do not match.** The comment reports this
+as existing before the split, and it was confirmed here by reading the
+source at `1cd1af20`. No deployment was tested.
+
+| | `web/src` client | Standalone gateway (`crates/exo-gateway/src/server.rs`) |
+| --- | --- | --- |
+| Create a decision | Sends `title`, `body`, `decisionClass` and a fixed author, `did:exo:alice` | `DecisionCreateRequest` rejects unknown fields, and requires `id`, `title`, `decision_class`, `constitutional_hash`, `constitution_version` and two clock values |
+| Other decision calls | List, get, advance, vote and tally | Routes for create and get by ID only |
+
+So keeping `web/` as a consumer needs the service or adapter it really
+talks to identified, and its success and denial cases shown before and
+after extraction. Any repair is separate work under #903 or #904. It is
+recorded here and not as a new finding, because the register covers the
+audited commit.
 
 ## Statements the evidence does not support
 
