@@ -346,26 +346,31 @@ source.
 ### Does the audit still apply to current `main`?
 
 The audited commit stays `e6ecf438`. It was compared with `main` at
-`195e5a60` on 2026-12-10, and again at `1cd1af20` on 2026-12-15, after
-[#939](https://github.com/exochain/exochain/pull/939) merged. At `1cd1af20`
+`195e5a60` on 2026-12-10, at `1cd1af20` on 2026-12-15, after
+[#939](https://github.com/exochain/exochain/pull/939) merged, and at
+`61f8ed82` on 2026-12-16 UTC, after
+[#941](https://github.com/exochain/exochain/pull/941) merged. At `61f8ed82`
 178 files differ, 21 of them new, none removed or renamed, so `main` tracks
 3,196 paths. Eleven of the new files were there at `195e5a60`:
 `.cargo/audit-expiry.toml` and ten under `crates/exo-verify/`. #939 added
 the other ten: six under `crates/exo-cgr-prover/`, one under
 `crates/exo-proofs/`, two guards under `tools/` and one advisory record
-under `docs/audit/`.
+under `docs/audit/`. #941 added none. It changed eleven files: three
+lockfiles, five CGR proof fixture files, the pinned guest image
+identifier in `crates/exo-proofs/src/cgr_guest_image.rs`,
+`tools/test_verify_release_sbom.sh` and the changelog.
 This was a check of the differences, not a re-audit; line numbers in
 parts 1 to 6 are for `e6ecf438`.
 
-| Findings | Change since the audit, at `1cd1af20` |
+| Findings | Change since the audit, at `61f8ed82` |
 | --- | --- |
 | F-1, F-2, F-3, F-10 (`exo-api`), F-11 (migrations), F-12 (`exoforge.rs`), F-17, F-20 | None in the files that carry them |
-| F-8, F-49 | #939 adds a second set of CGR proof fixtures, with a record of how they were generated (`cgr_receipt_fixtures_v3_1.json`). It keeps the two original files as rejection fixtures; those still have no generation record. Tests in `exo-proofs` and `exo-node` still read the folder |
+| F-8, F-49 | #939 adds a second set of CGR proof fixtures, with a record of how they were generated (`cgr_receipt_fixtures_v3_1.json`); #941 regenerated that set and its record for the rebuilt guest. #939 keeps the two original files as rejection fixtures; those still have no generation record. Tests in `exo-proofs` and `exo-node` still read the folder |
 | F-9 | Control flow reformatted; the bound identifiers are unchanged |
-| F-31 | The advisories seen then were handled in [#914](https://github.com/exochain/exochain/pull/914), and the [run at `195e5a60`](https://github.com/exochain/exochain/actions/runs/45750851054) passed. #939 handled the advisories that followed, one of them (RUSTSEC-2026-0620) by a time-limited exception with a [written disposition](https://github.com/exochain/exochain/blob/1cd1af2012221bf156a74ab0480795c89a415c46/docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md). Gates 6 and 7 fail again at `1cd1af20` on RUSTSEC-2026-0664; [#941](https://github.com/exochain/exochain/pull/941) is the fix, open |
+| F-31 | The advisories seen then were handled in [#914](https://github.com/exochain/exochain/pull/914), and the [run at `195e5a60`](https://github.com/exochain/exochain/actions/runs/45750851054) passed. #939 handled the advisories that followed, one of them (RUSTSEC-2026-0620) by a time-limited exception with a [written disposition](https://github.com/exochain/exochain/blob/1cd1af2012221bf156a74ab0480795c89a415c46/docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md). Gates 6 and 7 failed again at `1cd1af20` on RUSTSEC-2026-0664, which #941 fixed. Both pass in the [run at `61f8ed82`](https://github.com/exochain/exochain/actions/runs/49651248292); that run as a whole did not, because one Gate 16 leg was cancelled and the aggregate gate was skipped |
 | F-38 | Both node and root images moved to Rust 1.98.1, the declared minimum moved from 1.85 to 1.94.0, and Gate 24 now tests it. `release.yml` was not re-read |
 
-**This check has to be repeated.** #941 is not merged. The direction asks
+**This check has to be repeated.** The direction asks
 for the final integrated source, and that does not exist yet: #903 has no preparation
 branch and #893 is not reconciled with `main`.
 
@@ -410,6 +415,21 @@ talks to identified, and its success and denial cases shown before and
 after extraction. Any repair is separate work under #903 or #904. It is
 recorded here and not as a new finding, because the register covers the
 audited commit.
+
+### Consolidated direction, 2026-12-16
+
+Bob Stewart's [direction on #904](https://github.com/exochain/exochain/issues/904#issuecomment-7758203385)
+limits this pull request to the audit record and its evidence, and leaves
+preparation, remediation and the dry run to #903. It sets a required
+disposition for Gates 2, 3, 7, 9, 13, 16 and 21 (F-15, F-16, F-33 to F-35
+and F-40), with the original coverage kept until each successor is shown
+to run. It asks Walley to reconcile the transferred assertions, and John,
+Max and Robert to confirm or correct the owners proposed above.
+
+It keeps three decisions apart: audit complete, separation proven,
+separation authorized. This record bears on the first only. The direction
+grants no merge, deployment or release approval, and all 52 findings stay
+open until each is dispositioned.
 
 ## Statements the evidence does not support
 
