@@ -340,6 +340,47 @@ if ((${#capture_gaps[@]} > 0)); then
   fail "overclaim scan accepted a capture that could not be set up"
 fi
 
+# Resolving the commit, the root check and the scan must fail when git is not
+# installed, and the subject filter must fail when grep is not installed. Run
+# each with a PATH that holds only the other programs the scan needs, so the
+# missing one is reached, and require exit status 127 and its name in the
+# check's own message. The grep case scans the committed overclaim, so the first
+# stage finds its match and the filter runs. List every gap before failing.
+overclaim_path_dir=$(mktemp -d)
+mkdir "$overclaim_path_dir/no-git" "$overclaim_path_dir/no-grep"
+for tool in mktemp cat rm; do
+  printf '#!%s\nexec "%s" "$@"\n' "$BASH" "$(command -v "$tool")" >"$overclaim_path_dir/no-git/$tool"
+done
+cp "$overclaim_path_dir/no-git"/* "$overclaim_path_dir/no-grep/"
+printf '#!%s\nexec "%s" "$@"\n' "$BASH" "$real_git" >"$overclaim_path_dir/no-grep/git"
+chmod +x "$overclaim_path_dir"/*/*
+missing_tool_gaps=()
+# expect_missing_tool <case> <path dir> <expected message> <function> <args...>
+expect_missing_tool() {
+  local name="$1" path_dir="$2" message="$3" out
+  shift 3
+  if out=$(cd "$overclaim_repo" && PATH="$overclaim_path_dir/$path_dir" "$@" 2>&1); then
+    missing_tool_gaps+=("passed without its scanner ($path_dir, $name)")
+  elif [[ "$out" != *"$message"* ]]; then
+    missing_tool_gaps+=("did not name the missing scanner ($path_dir, $name): $out")
+  fi
+}
+expect_missing_tool "commit" no-git "overclaim scan cannot resolve the checked-out commit (git exit 127)" \
+  overclaim_scan_commit
+expect_missing_tool "root check" no-git \
+  "expected scan root is missing from commit $overclaim_repo_commit: clean (git exit 127)" \
+  require_overclaim_roots "$overclaim_repo_commit" clean
+expect_missing_tool "scan" no-git "overclaim scan: scanner printed a diagnostic (git grep exit 127)" \
+  overclaim_lines "$overclaim_repo_commit" -- clean
+expect_missing_tool "subject filter" no-grep \
+  "overclaim scan: subject filter printed a diagnostic (grep exit 127)" \
+  overclaim_lines "$overclaim_repo_commit" -- claims
+rm -rf "$overclaim_path_dir"
+if ((${#missing_tool_gaps[@]} > 0)); then
+  printf 'overclaim scan %s\n' "${missing_tool_gaps[@]}" >&2
+  fail "overclaim scan did not report a missing scanner"
+fi
+
 chmod 600 "$overclaim_repo/claims/claim.md"
 rm -rf "$overclaim_repo" "$overclaim_shim_dir"
 

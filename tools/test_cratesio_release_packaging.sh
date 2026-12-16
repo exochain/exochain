@@ -505,6 +505,40 @@ if (cd "$selector_repo" && require_selector_roots "$selector_repo_commit" stale 
   fail "selector scan root check did not reject a missing root"
 fi
 
+# Resolving the commit, the root check and both scans must fail when git is not
+# installed. Run each with a PATH that holds only the other programs the scan
+# needs, so the scan reaches git, and require exit status 127 and git by name in
+# the check's own message. List every gap before failing.
+no_git_path="$fixture_dir/no-git-path"
+mkdir "$no_git_path"
+for tool in mktemp cat rm; do
+  printf '#!%s\nexec "%s" "$@"\n' "$BASH" "$(command -v "$tool")" >"$no_git_path/$tool"
+  chmod +x "$no_git_path/$tool"
+done
+no_git_gaps=()
+# expect_no_git <case> <expected message> <function> <args...>
+expect_no_git() {
+  local name="$1" message="$2" out
+  shift 2
+  if out=$(cd "$selector_repo" && PATH="$no_git_path" "$@" 2>&1); then
+    no_git_gaps+=("passed with git missing ($name)")
+  elif [[ "$out" != *"$message"* ]]; then
+    no_git_gaps+=("did not name git when it was missing ($name): $out")
+  fi
+}
+expect_no_git "commit" "selector scan cannot resolve the checked-out commit (git exit 127)" \
+  selector_scan_commit
+expect_no_git "root check" "expected scan root is missing from commit $selector_repo_commit: current (git exit 127)" \
+  require_selector_roots "$selector_repo_commit" current
+for selector_pattern in "$stale_package_selector_pattern" "$stale_feature_selector_pattern"; do
+  expect_no_git "scan: $selector_pattern" "fixture selector scan: scanner printed a diagnostic (git grep exit 127)" \
+    reject_selector_matches "fixture selector scan" "$selector_pattern" "$selector_repo_commit" -- current
+done
+if ((${#no_git_gaps[@]} > 0)); then
+  printf 'selector scan %s\n' "${no_git_gaps[@]}" >&2
+  fail "selector scan did not report a missing git"
+fi
+
 selector_commit=$(selector_scan_commit)
 require_selector_roots "$selector_commit" "${selector_scan_roots[@]}"
 
