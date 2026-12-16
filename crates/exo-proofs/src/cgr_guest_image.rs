@@ -30,7 +30,7 @@
 /// Guest image id as the eight `u32` words RISC Zero reports
 /// (`risc0_zkvm::Digest` words, as emitted by `risc0-build`).
 pub const CGR_GUEST_IMAGE_ID_WORDS: [u32; 8] = [
-    2876628933, 2692245774, 1511740404, 1535428643, 2929745992, 949687077, 4136095718, 306258782,
+    1454171545, 2144034107, 1945426161, 2456589793, 2924948385, 1553091193, 2995150438, 3989333829,
 ];
 
 /// Guest image id as 32 bytes: each word little-endian, in word order. This
