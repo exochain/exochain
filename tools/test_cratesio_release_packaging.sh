@@ -359,8 +359,15 @@ require_selector_roots() {
 selector_matches() {
   local name="$1" pattern="$2" commit="$3" out diagnostics status=0
   shift 3
-  diagnostics=$(mktemp)
-  out=$(git grep -nIE -e "$pattern" "$commit" "$@" 2>"$diagnostics") || status=$?
+  diagnostics=$(mktemp) || fail "$name: cannot create scanner diagnostics"
+  # The redirection is on the group, so a capture that cannot be opened fails
+  # here and is never read as the scanner's own exit status.
+  {
+    out=$(git grep -nIE -e "$pattern" "$commit" "$@") || status=$?
+  } 2>"$diagnostics" || {
+    rm -f "$diagnostics"
+    fail "$name: cannot set up capture"
+  }
   if [ -s "$diagnostics" ]; then
     cat "$diagnostics" >&2
     rm -f "$diagnostics"
