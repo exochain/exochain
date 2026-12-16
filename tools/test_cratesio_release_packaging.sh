@@ -340,17 +340,21 @@ selector_scan_roots=(.github tools crates Dockerfile deploy)
 # repository and pass the result to the root check and to every scan, so they
 # all read the same tree.
 selector_scan_commit() {
-  git rev-parse --verify --quiet 'HEAD^{commit}' \
-    || fail "selector scan cannot resolve the checked-out commit"
+  local status=0
+  git rev-parse --verify --quiet 'HEAD^{commit}' || status=$?
+  ((status == 0)) \
+    || fail "selector scan cannot resolve the checked-out commit (git exit $status)"
 }
 
 # require_selector_roots <commit> <root...>
 require_selector_roots() {
-  local commit="$1" root
+  local commit="$1" root status
   shift
   for root in "$@"; do
-    git cat-file -e "$commit:$root" 2>/dev/null \
-      || fail "expected scan root is missing from commit $commit: $root"
+    status=0
+    git cat-file -e "$commit:$root" 2>/dev/null || status=$?
+    ((status == 0)) \
+      || fail "expected scan root is missing from commit $commit: $root (git exit $status)"
   done
 }
 
