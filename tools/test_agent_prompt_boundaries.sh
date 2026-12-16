@@ -149,27 +149,30 @@ overclaim_scan_exclude="docs/superpowers/plans/2026-07-08-llm-usage-receipt-exte
 # what is scanned. The roots are checked against that same tree. Anything
 # either stage prints on stderr fails the scan by name, whatever its exit status.
 
-# overclaim_scan_commit: the commit HEAD resolves to; the scan reads its tree.
+# overclaim_scan_commit: the commit HEAD resolves to. Call it once for each
+# repository and pass the result to the root check and to the scan, so both read
+# the same tree.
 overclaim_scan_commit() {
   git rev-parse --verify --quiet 'HEAD^{commit}' \
     || fail "overclaim scan cannot resolve the checked-out commit"
 }
 
+# require_overclaim_roots <commit> <root...>
 require_overclaim_roots() {
-  local commit root
-  commit=$(overclaim_scan_commit) || exit 1
+  local commit="$1" root
+  shift
   for root in "$@"; do
     git cat-file -e "$commit:$root" 2>/dev/null \
       || fail "expected scan root is missing from commit $commit: $root"
   done
 }
 
-# overclaim_lines <pathspec args...>: print lines of the committed tree that
+# overclaim_lines <commit> <pathspec args...>: print lines of the committed tree that
 # carry the predicate and the subject. Fails when either stage prints a
 # diagnostic or does not complete.
 overclaim_lines() {
-  local commit hits status=0 subject_hits subject_status=0 diagnostics
-  commit=$(overclaim_scan_commit) || exit 1
+  local commit="$1" hits status=0 subject_hits subject_status=0 diagnostics
+  shift
   diagnostics=$(mktemp)
   hits=$(git grep -n -i -F -e "$overclaim_predicate" "$commit" "$@" 2>"$diagnostics") || status=$?
   if [[ -s "$diagnostics" ]]; then
@@ -218,12 +221,13 @@ overclaim_fixture_dir=$(mktemp -d)
 printf '%s\n' "${overclaim_subject} ${overclaim_predicate}." >"$overclaim_fixture_dir/claim.md"
 printf '%s\n' "The relay ${overclaim_predicate}." >"$overclaim_fixture_dir/other.md"
 commit_fixture_repo "$overclaim_fixture_dir"
-overclaim_fixture_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines -- .)
+overclaim_fixture_commit=$(cd "$overclaim_fixture_dir" && overclaim_scan_commit)
+overclaim_fixture_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines "$overclaim_fixture_commit" -- .)
 [[ "$overclaim_fixture_matches" == *claim.md* ]] || fail "overclaim scan did not catch its fixture"
 [[ "$overclaim_fixture_matches" != *other.md* ]] || fail "overclaim scan matched a line without the subject"
-overclaim_excluded_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines -- . ":(exclude)claim.md")
+overclaim_excluded_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines "$overclaim_fixture_commit" -- . ":(exclude)claim.md")
 [[ -z "$overclaim_excluded_matches" ]] || fail "overclaim scan ignored its :(exclude) pathspec"
-if (cd "$overclaim_fixture_dir" && require_overclaim_roots claim.md missing-root) 2>/dev/null; then
+if (cd "$overclaim_fixture_dir" && require_overclaim_roots "$overclaim_fixture_commit" claim.md missing-root) 2>/dev/null; then
   fail "overclaim scan root check did not reject a missing root"
 fi
 rm -rf "$overclaim_fixture_dir"
@@ -240,6 +244,7 @@ mkdir -p "$overclaim_repo/claims" "$overclaim_repo/clean"
 printf '%s\n' "${overclaim_subject} ${overclaim_predicate}." >"$overclaim_repo/claims/claim.md"
 printf '%s\n' "The relay ${overclaim_predicate}." >"$overclaim_repo/clean/other.md"
 commit_fixture_repo "$overclaim_repo"
+overclaim_repo_commit=$(cd "$overclaim_repo" && overclaim_scan_commit)
 mkdir -p "$overclaim_repo/untracked"
 printf '%s\n' "untracked" >"$overclaim_repo/untracked/note.md"
 chmod 000 "$overclaim_repo/claims/claim.md"
@@ -255,30 +260,31 @@ exec "$real_git" "\$@"
 SHIM
 chmod +x "$overclaim_shim_dir/git"
 
-overclaim_out=$(cd "$overclaim_repo" && overclaim_lines -- claims 2>&1) \
+overclaim_out=$(cd "$overclaim_repo" && overclaim_lines "$overclaim_repo_commit" -- claims 2>&1) \
   || fail "overclaim scan failed on a committed overclaim whose file is unreadable: $overclaim_out"
 [[ "$overclaim_out" == *claims/claim.md* ]] \
   || fail "overclaim scan missed a committed overclaim whose file is unreadable"
-overclaim_out=$(cd "$overclaim_repo" && overclaim_lines -- clean) \
+overclaim_out=$(cd "$overclaim_repo" && overclaim_lines "$overclaim_repo_commit" -- clean) \
   || fail "overclaim scan failed on a committed tree with no overclaim"
 [[ -z "$overclaim_out" ]] || fail "overclaim scan matched a committed tree with no overclaim"
-if overclaim_out=$(cd "$overclaim_repo" && PATH="$overclaim_shim_dir:$PATH" overclaim_lines -- clean 2>&1); then
+if overclaim_out=$(cd "$overclaim_repo" && PATH="$overclaim_shim_dir:$PATH" overclaim_lines "$overclaim_repo_commit" -- clean 2>&1); then
   fail "overclaim scan accepted a scanner diagnostic as no match"
 fi
 [[ "$overclaim_out" == *"overclaim scan"* ]] \
   || fail "overclaim scan diagnostic failure did not name the scan"
-(cd "$overclaim_repo" && require_overclaim_roots claims clean) \
+(cd "$overclaim_repo" && require_overclaim_roots "$overclaim_repo_commit" claims clean) \
   || fail "overclaim scan root check rejected committed roots"
-if (cd "$overclaim_repo" && require_overclaim_roots claims untracked) 2>/dev/null; then
+if (cd "$overclaim_repo" && require_overclaim_roots "$overclaim_repo_commit" claims untracked) 2>/dev/null; then
   fail "overclaim scan root check accepted a root that is not in the committed tree"
 fi
 chmod 600 "$overclaim_repo/claims/claim.md"
 rm -rf "$overclaim_repo" "$overclaim_shim_dir"
 
-require_overclaim_roots "${overclaim_scan_roots[@]}"
+overclaim_commit=$(overclaim_scan_commit)
+require_overclaim_roots "$overclaim_commit" "${overclaim_scan_roots[@]}"
 
 overclaim_matches=$(
-  overclaim_lines -- "${overclaim_scan_roots[@]}" ":(exclude)$overclaim_scan_exclude"
+  overclaim_lines "$overclaim_commit" -- "${overclaim_scan_roots[@]}" ":(exclude)$overclaim_scan_exclude"
 )
 if [[ -n "$overclaim_matches" ]]; then
   fail "LLM usage custody docs must distinguish receipt minimization from DAG DB custody: $overclaim_matches"
