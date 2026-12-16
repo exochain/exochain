@@ -38,9 +38,9 @@ EXOCHAIN is a verifiable, privacy-preserving substrate enabling secure identity 
 | Metric | Value | Source |
 |--------|-------|--------|
 | Rust crates | 33 | `cargo metadata --no-deps --format-version 1` |
-| Rust source files | 519 | `git ls-files 'crates/**/*.rs'` |
-| Workspace tests (Linux) | 6,820 listed | Measured with `cargo test --workspace -- --list` on this head |
-| Workspace tests (macOS) | 6,824 listed | Linux inventory plus four `target_os = "macos"` tests in `crates/exo-node/src/private_file.rs` |
+| Rust source files | 520 | `git ls-files 'crates/**/*.rs'` |
+| Workspace tests (Linux) | 6,830 listed | Measured with `cargo test --workspace -- --list` on this head |
+| Workspace tests (macOS) | 6,834 listed | Linux inventory plus four `target_os = "macos"` tests in `crates/exo-node/src/private_file.rs` |
 | CI quality gates | 24 | `.github/workflows/ci.yml` numbered gates; required aggregator is separate |
 | Last verified published release | `v0.2.7` (observed `2026-10-09T00:42:24Z`; packages listed in snapshot) | [Publication snapshot](governance/releases/published-release-snapshot.json) |
 | License | Apache-2.0 for EXOCHAIN core primitives; commercial terms for Decision Forum, LegalDyne, CyberMedica, LiveSafe, and CrossChecked products | `governance/commercial-product-licensing.json`; product license files where present |
@@ -128,6 +128,25 @@ and
 [`docs/economy/AVC_MISSION_ECONOMICS_COMPACT.md`](docs/economy/AVC_MISSION_ECONOMICS_COMPACT.md).
 Here `exo-avc` remains Autonomous Volition Credential; Apex Velocity
 Catalyst is named explicitly.
+
+### Offline receipt verification
+
+Export a v2 bundle from the node's receipt proof endpoint and run
+`cargo run --locked --offline -p exochain-verify --example verify_bundle -- receipt-bundle.json trust.json`.
+Use an independently obtained validator and agent key bundle, TSA signer or
+issuing-CA SPKI pin, expected chain ID and optional signed checkpoint. The
+validator signature authenticates the stored decision and reasons. The
+subject signature authenticates the submitted action. The proof establishes
+historical inclusion under the presented head, or inclusion under a matching
+caller-pinned head. When the RFC 3161 token declares accuracy, the CLI reports
+**action evidence existed by** as the nominal genTime plus declared accuracy,
+rounded up to a millisecond. When the token omits accuracy, the CLI reports
+**upper bound unknown** and labels the authenticated genTime as nominal.
+**Subject-declared time** comes from the signed action. Full verification
+supports v2 bundles with subject attestation and RFC 3161 evidence, including
+Allow and Deny outcomes.
+[Offline reviewer pack](crates/exo-verify/docs/rotation-review/README.md) ·
+[Signing profile](crates/exo-verify/docs/signing-profile.md)
 
 ## Architecture
 

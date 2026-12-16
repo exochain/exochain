@@ -24,6 +24,7 @@ use thiserror::Error;
 
 /// Offline verification failure.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum VerifyError {
     /// The bundle could not be decoded or is structurally invalid.
     #[error("malformed verification bundle: {reason}")]
@@ -84,13 +85,11 @@ pub enum VerifyError {
     #[error("receipt tree head is for a different chain than expected")]
     ChainIdMismatch,
 
-    /// Property 2: the proof is not against the caller's latest trusted tree
-    /// head (for example, the bundle predates a rollback). Re-fetch the
-    /// proof against the latest head.
+    /// Property 2: the presented head differs from the caller's checkpoint.
     #[error(
-        "inclusion proof tree head (size {proof_tree_size}) differs from the latest trusted head (size {latest_tree_size}); sizes can match when the root, chain ID or signature differ"
+        "checkpoint mismatch: presented head (size {proof_tree_size}) differs from the caller's pinned head (size {latest_tree_size}). Equal sizes can differ in root, chain ID or signature. Ordinary growth can cause a mismatch, so a mismatch alone does not prove rollback"
     )]
-    StaleTreeHead {
+    CheckpointMismatch {
         proof_tree_size: u64,
         latest_tree_size: u64,
     },
@@ -111,8 +110,8 @@ pub enum VerifyError {
     #[error("signer {did} key is not valid at the signing time")]
     SignerKeyNotValidAtTime { did: String },
 
-    /// Property 3/4: the agent's signed time is later than the RFC 3161 time.
-    #[error("subject signed time is after the RFC 3161 trusted time")]
+    /// Property 3/4: the subject-declared time is later than nominal TSA time.
+    #[error("subject-declared time is after nominal RFC 3161 genTime")]
     SubjectTimeAfterTrustedTime,
 
     /// Property 4: the receipt carries no RFC 3161 timestamp.
@@ -128,6 +127,10 @@ pub enum VerifyError {
     /// timestamp authority.
     #[error("RFC 3161 timestamp is invalid: {reason}")]
     TimestampInvalid { reason: String },
+
+    /// The caller supplied neither a TSA signer pin nor an issuing CA pin.
+    #[error("missing TSA trust anchors: supply a signer SPKI or issuing CA SPKI")]
+    MissingTsaTrustAnchors,
 
     /// Property 4: the token is valid but does not cover this receipt.
     #[error("RFC 3161 timestamp does not cover this receipt: {reason}")]

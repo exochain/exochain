@@ -53,11 +53,8 @@ pub struct ReceiptTreeHead {
     pub signature: Signature,
 }
 
-/// Signed tree-head fields. Declared in sorted key order (`chain_head`,
-/// `chain_id`, `domain`, `root`, `tree_size`, `validator_did`), so the CBOR
-/// map is encoded with sorted keys as the workspace rules require. This is
-/// the same lexicographic key order the rest of the workspace gets from
-/// `BTreeMap` keys. A unit test checks the encoded key order.
+/// Signed tree-head fields in the fixed v2 wire order. Receipt payloads
+/// define their own field orders in the receipt signing profile.
 #[derive(Serialize)]
 struct TreeHeadSigningPayload<'a> {
     chain_head: &'a Hash256,
@@ -562,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_head_signing_payload_keys_are_sorted() {
+    fn tree_head_signing_payload_has_fixed_v2_key_order() {
         let head = ReceiptTreeHead {
             validator_did: Did::new("did:exo:validator").unwrap(),
             tree_size: 5,
