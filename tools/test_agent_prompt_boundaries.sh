@@ -173,8 +173,15 @@ require_overclaim_roots() {
 overclaim_lines() {
   local commit="$1" hits status=0 subject_hits subject_status=0 diagnostics
   shift
-  diagnostics=$(mktemp)
-  hits=$(git grep -n -i -F -e "$overclaim_predicate" "$commit" "$@" 2>"$diagnostics") || status=$?
+  diagnostics=$(mktemp) || fail "overclaim scan: cannot create scanner diagnostics"
+  # In both stages the redirections are on the group, so a capture that cannot be
+  # opened fails here and is never read as the scanner's own exit status.
+  {
+    hits=$(git grep -n -i -F -e "$overclaim_predicate" "$commit" "$@") || status=$?
+  } 2>"$diagnostics" || {
+    rm -f "$diagnostics"
+    fail "overclaim scan: cannot set up capture"
+  }
   if [[ -s "$diagnostics" ]]; then
     cat "$diagnostics" >&2
     rm -f "$diagnostics"
@@ -185,7 +192,12 @@ overclaim_lines() {
     1) rm -f "$diagnostics"; return 0 ;;
     *) rm -f "$diagnostics"; fail "overclaim scan did not complete (git grep exit $status)" ;;
   esac
-  subject_hits=$(grep -Ei -- "$overclaim_subject" <<<"$hits" 2>"$diagnostics") || subject_status=$?
+  {
+    subject_hits=$(grep -Ei -- "$overclaim_subject") || subject_status=$?
+  } <<<"$hits" 2>"$diagnostics" || {
+    rm -f "$diagnostics"
+    fail "overclaim subject filter: cannot set up capture"
+  }
   if [[ -s "$diagnostics" ]]; then
     cat "$diagnostics" >&2
     rm -f "$diagnostics"
