@@ -277,6 +277,57 @@ fi
 if (cd "$overclaim_repo" && require_overclaim_roots "$overclaim_repo_commit" claims untracked) 2>/dev/null; then
   fail "overclaim scan root check accepted a root that is not in the committed tree"
 fi
+
+# Both stages capture what the scanner prints on stderr. When that capture
+# cannot be set up, the shell returns 1 without starting the scanner, and 1
+# reads as no match. Break each step on its own and require a failure that names
+# it: mktemp fails; mktemp names a file that cannot be opened; and, for the
+# subject filter, the first stage runs and finds its match, then the directory
+# that holds the capture file is removed. The last case scans the committed
+# overclaim, so a pass there means a real overclaim was missed. List every gap
+# before failing.
+overclaim_capture_dir=$(mktemp -d)
+mkdir "$overclaim_capture_dir/mktemp-fails" "$overclaim_capture_dir/mktemp-unopenable" \
+  "$overclaim_capture_dir/filter-unopenable" "$overclaim_capture_dir/held"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$overclaim_capture_dir/mktemp-fails/mktemp"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s"\n' "$overclaim_capture_dir/no-such-directory/diagnostics" \
+  >"$overclaim_capture_dir/mktemp-unopenable/mktemp"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s"\n' "$overclaim_capture_dir/held/diagnostics" \
+  >"$overclaim_capture_dir/filter-unopenable/mktemp"
+cat >"$overclaim_capture_dir/filter-unopenable/git" <<SHIM
+#!/usr/bin/env bash
+status=0
+"$real_git" "\$@" || status=\$?
+if [ "\$1" = grep ]; then
+  echo "\$status" >"$overclaim_capture_dir/first-stage-status"
+  rm -rf "$overclaim_capture_dir/held"
+fi
+exit "\$status"
+SHIM
+chmod +x "$overclaim_capture_dir"/*/mktemp "$overclaim_capture_dir/filter-unopenable/git"
+capture_gaps=()
+for capture_case in \
+  "mktemp-fails|clean|overclaim scan: cannot create scanner diagnostics" \
+  "mktemp-unopenable|clean|overclaim scan: cannot set up capture" \
+  "filter-unopenable|claims|overclaim subject filter: cannot set up capture"; do
+  IFS='|' read -r capture_shim capture_root capture_message <<<"$capture_case"
+  if overclaim_out=$(cd "$overclaim_repo" && PATH="$overclaim_capture_dir/$capture_shim:$PATH" \
+    overclaim_lines "$overclaim_repo_commit" -- "$capture_root" 2>&1); then
+    capture_gaps+=("passed without scanning ($capture_shim)")
+  elif [[ "$overclaim_out" != *"$capture_message"* ]]; then
+    capture_gaps+=("did not name the broken step ($capture_shim): $overclaim_out")
+  fi
+done
+[[ "$(cat "$overclaim_capture_dir/first-stage-status")" == 0 ]] \
+  || fail "overclaim subject filter check did not reach the filter: its first stage found no match"
+[[ ! -e "$overclaim_capture_dir/held" ]] \
+  || fail "overclaim subject filter check did not remove the capture directory"
+rm -rf "$overclaim_capture_dir"
+if ((${#capture_gaps[@]} > 0)); then
+  printf 'overclaim scan %s\n' "${capture_gaps[@]}" >&2
+  fail "overclaim scan accepted a capture that could not be set up"
+fi
+
 chmod 600 "$overclaim_repo/claims/claim.md"
 rm -rf "$overclaim_repo" "$overclaim_shim_dir"
 

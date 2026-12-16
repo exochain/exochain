@@ -460,6 +460,35 @@ for selector_pattern in "$stale_package_selector_pattern" "$stale_feature_select
   [[ "$selector_out" == *"fixture selector scan"* ]] \
     || fail "selector scan diagnostic failure did not name the scan: $selector_pattern"
 done
+# The scan captures what the scanner prints on stderr. When that capture cannot
+# be set up, the shell returns 1 without starting the scanner, and 1 reads as
+# no match. Replace mktemp with one that fails, then with one that names a file
+# that cannot be opened, and require a failure that names the broken step. The
+# loop above passed each pattern on this same clean tree, so each selector is
+# broken here on its own. List every gap before failing.
+mkdir "$fixture_dir/mktemp-fails" "$fixture_dir/mktemp-unopenable"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$fixture_dir/mktemp-fails/mktemp"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s"\n' "$fixture_dir/no-such-directory/diagnostics" \
+  >"$fixture_dir/mktemp-unopenable/mktemp"
+chmod +x "$fixture_dir/mktemp-fails/mktemp" "$fixture_dir/mktemp-unopenable/mktemp"
+capture_gaps=()
+for selector_pattern in "$stale_package_selector_pattern" "$stale_feature_selector_pattern"; do
+  for capture_case in \
+    "mktemp-fails|fixture selector scan: cannot create scanner diagnostics" \
+    "mktemp-unopenable|fixture selector scan: cannot set up capture"; do
+    if selector_out=$(cd "$selector_repo" && PATH="$fixture_dir/${capture_case%%|*}:$PATH" \
+      reject_selector_matches "fixture selector scan" "$selector_pattern" "$selector_repo_commit" -- current 2>&1); then
+      capture_gaps+=("passed without scanning (${capture_case%%|*}): $selector_pattern")
+    elif [[ "$selector_out" != *"${capture_case#*|}"* ]]; then
+      capture_gaps+=("did not name the broken step (${capture_case%%|*}): $selector_pattern: $selector_out")
+    fi
+  done
+done
+if ((${#capture_gaps[@]} > 0)); then
+  printf 'selector scan %s\n' "${capture_gaps[@]}" >&2
+  fail "selector scan accepted a capture that could not be set up"
+fi
+
 (cd "$selector_repo" && require_selector_roots "$selector_repo_commit" stale current) \
   || fail "selector scan root check rejected committed roots"
 if (cd "$selector_repo" && require_selector_roots "$selector_repo_commit" stale untracked) 2>/dev/null; then
