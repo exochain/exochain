@@ -35,12 +35,18 @@ pub mod key_bundle;
 pub mod rfc3161;
 pub mod verify;
 
+/// Local test TSA for integration tests in dependent crates.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_tsa;
+
 pub use error::VerifyError;
 pub use inclusion::{
     AVC_RECEIPT_TREE_HEAD_DOMAIN, LeafPath, ReceiptInclusionProof, ReceiptTreeHead,
 };
 pub use key_bundle::{KEY_BUNDLE_FORMAT_V1, KeyBundle, KeyBundleEntry, KeyRole};
 pub use verify::{
-    RECEIPT_BUNDLE_FORMAT_V1, RECEIPT_BUNDLE_FORMAT_V2, ReceiptBundle, TrustInputs, TsaTrust,
-    VerifiedReceipt, decode_receipt_bundle, verify_receipt_bundle, verify_receipt_inclusion,
+    InclusionVerification, RECEIPT_BUNDLE_FORMAT_V1, RECEIPT_BUNDLE_FORMAT_V2, ReceiptBundle,
+    TrustInputs, TsaTrust, VerifiedReceipt, decode_receipt_bundle, verify_receipt_bundle,
+    verify_receipt_inclusion,
 };
