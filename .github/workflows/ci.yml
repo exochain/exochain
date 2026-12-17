@@ -429,6 +429,8 @@ jobs:
         run: bash tools/test_python_sdk_ci_boundary.sh
       - name: GitHub issue workflow trust boundary
         run: bash tools/test_github_issue_workflow_boundaries.sh
+      - name: Docs gate regression tests
+        run: bash tools/test_docs_gate.sh
       - name: CI tool installer supply-chain hardening
         run: bash tools/test_ci_supply_chain_hardening.sh
       - name: Beta code-owner routing contract
