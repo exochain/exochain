@@ -45,15 +45,17 @@ job_block() {
   ' "$workflow"
 }
 
-test_job="$(job_block test)"
 db_job="$(job_block integration-tests-db)"
 
-[[ -n "$test_job" ]] || fail "Gate 2 test job is missing"
 [[ -n "$db_job" ]] || fail "Gate 13 integration-tests-db job is missing"
 
-if grep -F 'DATABASE_URL' <<<"$test_job" >/dev/null; then
-  fail "Gate 2 must remain environment-free; live PostgreSQL belongs in Gate 13"
-fi
+for profile_job in test-debug test-release; do
+  test_job="$(job_block "$profile_job")"
+  [[ -n "$test_job" ]] || fail "Gate 2 job $profile_job is missing"
+  if grep -F 'DATABASE_URL' <<<"$test_job" >/dev/null; then
+    fail "Gate 2 job $profile_job must remain environment-free; live PostgreSQL belongs in Gate 13"
+  fi
+done
 
 grep -F '#[ignore = "requires live PostgreSQL; mandatory in CI Gate 13"]' "$node_store" >/dev/null \
   || fail "malformed-row regression must be explicitly isolated from environment-free suites"

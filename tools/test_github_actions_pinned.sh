@@ -92,10 +92,24 @@ def plain_node(node)
   end
 end
 
+AGGREGATE_POLICY = {
+  "if" => '${{ always() }}',
+  "steps" => [{
+    "name" => "Require all quality gates to pass",
+    "env" => {"CI_NEEDS_JSON" => '${{ toJSON(needs) }}'},
+    "run" => %q(jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$CI_NEEDS_JSON")
+  }]
+}
+
+def aggregate_contract?(gate)
+  gate.is_a?(Hash) && !gate.key?("continue-on-error") &&
+    gate.slice(*AGGREGATE_POLICY.keys) == AGGREGATE_POLICY
+end
+
 def formatter_contract?(job, gate, caller, expected_job, expected_caller)
   job == expected_job && gate.is_a?(Hash) &&
     gate["needs"].is_a?(Array) && gate["needs"].count("format") == 1 &&
-    !gate.key?("if") && !gate.key?("continue-on-error") &&
+    aggregate_contract?(gate) &&
     caller == [expected_caller]
 end
 
@@ -108,7 +122,7 @@ end
 
 def ci_contract?(root, action)
   jobs = root.fetch("jobs")
-  expected = %w[build test coverage lint deny doc machete integration-tests
+  expected = %w[build test-debug test-release coverage lint deny doc machete integration-tests
     integration-tests-db consensus-integration state-sync-integration cross-platform
     zerodentity-coverage root-genesis-coverage root-genesis-portal-coverage
     build-wasm unaudited-feature-matrix private-file-windows hygiene audit]
@@ -173,9 +187,13 @@ def ci_contract?(root, action)
   }
   hygiene = jobs.fetch("hygiene")
   gate = jobs.fetch("all-gates")
-  return false if [hygiene, gate].any? { |job| job.key?("if") || job.key?("continue-on-error") }
+  test_gate = jobs.fetch("test")
+  return false if hygiene.key?("if") || hygiene.key?("continue-on-error")
+  return false unless aggregate_contract?(gate)
+  return false unless test_gate["needs"] == %w[test-debug test-release]
+  aggregate_needs = (expected - %w[test-debug test-release]) + %w[test format sbom msrv]
   return false unless gate["needs"].is_a?(Array) && gate["needs"].uniq == gate["needs"] &&
-    (expected + %w[hygiene format sbom msrv]).all? { |name| gate["needs"].include?(name) }
+    aggregate_needs.all? { |name| gate["needs"].include?(name) }
   %w[test_github_actions_pinned test_ci_supply_chain_hardening].all? do |guard|
     hygiene.fetch("steps").count { |step| step["run"] == "bash tools/#{guard}.sh" &&
       !step.key?("if") && !step.key?("continue-on-error") } == 1
@@ -197,7 +215,7 @@ expected_formatter = {
 expected_caller = 'FMT_OK=$(' + formatter_command + ' >/dev/null 2>&1 && echo "true" || echo "false")'
 
 # Behavioral mutations protect the guard itself against weakened checks.
-baseline = [expected_formatter, {"needs" => ["format"]}, [expected_caller]]
+baseline = [expected_formatter, AGGREGATE_POLICY.merge("needs" => ["format"]), [expected_caller]]
 validate = lambda { |job, gate, caller| formatter_contract?(job, gate, caller, expected_formatter, expected_caller) }
 raise "valid formatter contract rejected" unless validate.call(*baseline)
 mutations = [
@@ -225,7 +243,7 @@ end
 warn "rejected #{mutations.length} formatter contract mutations"
 
 # The contract must reject each realistic weakening before it inspects source.
-fixture_jobs = ("build test coverage lint deny doc machete integration-tests integration-tests-db " \
+fixture_jobs = ("build test-debug test-release test coverage lint deny doc machete integration-tests integration-tests-db " \
   "consensus-integration state-sync-integration cross-platform zerodentity-coverage " \
   "root-genesis-coverage root-genesis-portal-coverage build-wasm unaudited-feature-matrix " \
   "private-file-windows format sbom msrv hygiene audit all-gates").split.to_h do |name|
@@ -237,7 +255,7 @@ fixture_jobs = ("build test coverage lint deny doc machete integration-tests int
   with["components"] = "clippy" if name == "lint"
   with["targets"] = '${{ matrix.target }}' if name == "cross-platform"
   with["targets"] = "wasm32-unknown-unknown" if name == "build-wasm"
-  steps = name == "all-gates" ? [] : [{"uses" => expected_action, "with" => with}]
+  steps = %w[all-gates test].include?(name) ? [] : [{"uses" => expected_action, "with" => with}]
   conditional_if = {
     "integration-tests" => "steps.filter.outputs.gateway == 'true'",
     "consensus-integration" => "steps.filter.outputs.node == 'true'",
@@ -255,7 +273,9 @@ fixture_jobs = ("build test coverage lint deny doc machete integration-tests int
   steps << {"run" => "cargo test -p exochain-node private_file::tests::windows -- --nocapture"} if name == "private-file-windows"
   [name, {"steps" => steps}]
 end
-fixture_jobs["all-gates"]["needs"] = fixture_jobs.keys - ["all-gates"]
+fixture_jobs["test"]["needs"] = %w[test-debug test-release]
+fixture_jobs["all-gates"] = AGGREGATE_POLICY.merge(
+  "needs" => fixture_jobs.keys - %w[all-gates test-debug test-release])
 fixture = {"env" => {"RUSTFLAGS" => "-D warnings"}, "jobs" => fixture_jobs}
 raise "valid CI fixture rejected" unless ci_contract?(fixture, expected_action)
 ci_mutations = [
@@ -266,7 +286,10 @@ ci_mutations = [
   ->(x) { x["jobs"]["private-file-windows"]["steps"][0]["with"]["toolchain"] = "stable" },
   ->(x) { x["jobs"]["build"]["steps"][0]["with"]["toolchain"] = "1.99.0" },
   ->(x) { x["jobs"]["build"]["steps"][0]["with"]["toolchain"] = '${{ inputs.rust }}' },
-  ->(x) { x["jobs"]["test"]["steps"] << {"uses" => expected_action, "with" => {"toolchain" => "stable"}} },
+  ->(x) { x["jobs"]["test-debug"]["steps"] << {"uses" => expected_action, "with" => {"toolchain" => "stable"}} },
+  ->(x) { x["jobs"]["test-release"]["steps"].first["with"]["toolchain"] = "stable" },
+  ->(x) { x["jobs"]["test"]["needs"].delete("test-release") },
+  ->(x) { x["jobs"]["all-gates"]["needs"].delete("test") },
   ->(x) { x["jobs"]["lint"]["steps"].last["run"] += " || true" },
   ->(x) { x["jobs"]["lint"]["steps"].last["run"] = "cargo clippy --workspace -- -D warnings" },
   ->(x) { x["jobs"]["lint"]["steps"].last["if"] = "false" },
@@ -286,16 +309,18 @@ ci_mutations = [
   ->(x) { x["jobs"]["audit"]["steps"].first["with"]["toolchain"] = "stable" },
   ->(x) { x["jobs"]["audit"]["steps"].shift },
   ->(x) { x["jobs"]["all-gates"]["needs"].delete("hygiene") },
-  ->(x) { x["jobs"]["all-gates"]["if"] = "always()" },
+  ->(x) { x["jobs"]["all-gates"].delete("if") },
+  ->(x) { x["jobs"]["all-gates"]["steps"].first["run"].sub!("all", "any") },
+  ->(x) { x["jobs"]["all-gates"]["steps"].first["continue-on-error"] = "true" },
   ->(x) { x["jobs"]["build"]["steps"].first["if"] = "false" },
   ->(x) { x["jobs"]["private-file-windows"]["steps"].first["continue-on-error"] = "true" },
   ->(x) { x["jobs"]["integration-tests"]["steps"].first.delete("if") },
   ->(x) { x["jobs"]["consensus-integration"]["steps"].first["if"] = "always()" },
   ->(x) { x["jobs"]["state-sync-integration"]["steps"].first["if"] = "false" },
   ->(x) { x["jobs"]["unaudited-feature-matrix"]["steps"].first["if"] = "steps.filter.outputs.other == 'true'" },
-  ->(x) { x["jobs"]["test"]["steps"].first["env"] = {"RUSTFLAGS" => "-A warnings"} },
+  ->(x) { x["jobs"]["test-debug"]["steps"].first["env"] = {"RUSTFLAGS" => "-A warnings"} },
   ->(x) { x["jobs"]["lint"]["steps"].first["name"] = "optional toolchain" },
-  ->(x) { x["jobs"]["test"]["env"] = {"RUSTFLAGS" => "-A warnings"} },
+  ->(x) { x["jobs"]["test-release"]["env"] = {"RUSTFLAGS" => "-A warnings"} },
   ->(x) { x["jobs"]["build"]["steps"].last["env"] = {"RUSTFLAGS" => "-A warnings"} },
   ->(x) { x["jobs"]["lint"]["steps"].last["env"] = {"RUSTFLAGS" => "-A warnings"} },
   ->(x) { x["env"]["CARGO_ENCODED_RUSTFLAGS"] = "-A warnings" },
