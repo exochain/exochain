@@ -8251,13 +8251,20 @@ mod tests {
             validation,
             subject_public_key: None,
         };
+        emit_for_inclusion(state, &request).await
+    }
+
+    async fn emit_for_inclusion(
+        state: &Arc<AvcApiState>,
+        request: &EmitReceiptRequest,
+    ) -> EmitReceiptResponse {
         let response = avc_router(Arc::clone(state))
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
                     .uri("/api/v1/avc/receipts/emit")
                     .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&request).unwrap()))
+                    .body(Body::from(serde_json::to_vec(request).unwrap()))
                     .unwrap(),
             )
             .await
@@ -8454,6 +8461,269 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         serde_json::from_slice(&read_body(response).await).unwrap()
+    }
+
+    #[tokio::test]
+    async fn receipt_proofs_survive_validator_rotation_with_rfc3161() {
+        use exo_verify::{
+            InclusionVerification, KeyBundle, KeyBundleEntry, KeyRole, ReceiptBundle, TrustInputs,
+            TsaTrust, VerifyError, test_tsa,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let tsa_dir = tempfile::tempdir().unwrap();
+        let validator_a = validator_did();
+        let validator_b = Did::new("did:exo:validator-b").unwrap();
+        let key_a = validator_keypair().public;
+        let key_b = KeyPair::from_secret_bytes([0x5b; 32]).unwrap();
+        let public_b = key_b.public;
+        let subject = Did::new("did:exo:agent").unwrap();
+        let subject_key = subject_keypair();
+        let mut draft = baseline_draft();
+        draft.expires_at = None;
+        let credential = issue_avc(draft, |bytes| issuer_keypair().sign(bytes)).unwrap();
+        let credential_id = credential.id().unwrap();
+
+        let request = |action_byte, permission| {
+            let mut action = baseline_action(subject.clone());
+            action.action_id = Hash256::from_bytes([action_byte; 32]);
+            action.requested_permission = permission;
+            let validation = AvcValidationRequest {
+                credential: credential.clone(),
+                action: Some(action),
+                now: Timestamp::new(1_500_000, 0),
+            };
+            EmitReceiptRequest {
+                subject_signature: sign_action(&validation, &subject_key),
+                validation,
+                subject_public_key: None,
+            }
+        };
+
+        test_tsa::create_test_tsa(tsa_dir.path()).unwrap();
+        let signer_pin = test_tsa::spki_der_hex(tsa_dir.path(), "tsa.crt").unwrap();
+        let policy = test_tsa::TEST_TSA_POLICY_OID;
+        let anchor =
+            crate::avc_rfc3161::Rfc3161TrustAnchors::new(vec![signer_pin.clone()], Vec::new())
+                .unwrap();
+
+        let (receipts, checkpoint) = {
+            let (mut state, _store) = durable_finality_state_as(
+                dir.path(),
+                validator_a.clone(),
+                validator_keypair(),
+                vec![(validator_a.clone(), key_a)],
+            )
+            .await;
+            state
+                .registry
+                .lock()
+                .unwrap()
+                .put_credential(credential.clone())
+                .unwrap();
+            let mut receipts = Vec::<AvcTrustReceipt>::new();
+            let mut checkpoint = None;
+            for byte in 0x70..=0x73 {
+                let permission = if byte == 0x72 {
+                    Permission::Write
+                } else {
+                    Permission::Read
+                };
+                let request = request(byte, permission);
+                let action = request.validation.action.as_ref().unwrap();
+                let commitment =
+                    avc_action_commitment_hash(&credential, action, &request.validation.now)
+                        .unwrap();
+                let evidence = public_output_evidence_subject(
+                    credential_id,
+                    action,
+                    commitment,
+                    receipts.last().map(|receipt| receipt.receipt_id),
+                )
+                .unwrap();
+                let query = crate::avc_rfc3161::build_timestamp_request(&evidence, policy).unwrap();
+                let timing = test_tsa::TestTsaTiming {
+                    accuracy: (permission == Permission::Read).then_some((1, 234, 567)),
+                    precision_digits: 6,
+                };
+                let reply = test_tsa::timestamp_reply(tsa_dir.path(), &query.der, &timing).unwrap();
+                let stamp = crate::avc_rfc3161::verify_timestamp_response_with_trust_anchors(
+                    &reply,
+                    evidence.hash().unwrap(),
+                    query.message_imprint_sha256,
+                    &query.nonce_hex,
+                    policy,
+                    &anchor,
+                )
+                .unwrap();
+                Arc::get_mut(&mut state).unwrap().external_timestamp_source =
+                    AvcReceiptExternalTimestampSource::FixedRfc3161 {
+                        authority_did: Did::new("did:exo:test-tsa").unwrap(),
+                        issued_at: stamp.issued_at,
+                        token_der_base64: stamp.token_der_base64,
+                        policy_oid: stamp.policy_oid,
+                        serial_number_hex: stamp.serial_number_hex,
+                        nonce_hex: stamp.nonce_hex,
+                        tsa_subject: stamp.tsa_subject,
+                        tsa_public_key_spki_der_hex: stamp.tsa_public_key_spki_der_hex,
+                    };
+                let emitted = emit_for_inclusion(&state, &request).await;
+                assert!(emitted.exochain_finality_hash.is_some());
+                checkpoint = Some(emitted.receipt_inclusion.unwrap().tree_head);
+                receipts.push(emitted.receipt);
+            }
+            (receipts, checkpoint.unwrap())
+        };
+
+        let (mut state, store) = durable_finality_state_as(
+            dir.path(),
+            validator_b.clone(),
+            key_b,
+            vec![
+                (validator_a.clone(), key_a),
+                (validator_b.clone(), public_b),
+            ],
+        )
+        .await;
+        let last = receipts.last().unwrap();
+        Arc::get_mut(&mut state).unwrap().external_timestamp_source =
+            fixed_external_timestamp_source(Timestamp::new(last.created_at.physical_ms + 1, 0));
+        let next = emit_for_inclusion(&state, &request(0x74, Permission::Read)).await;
+        assert_eq!(next.receipt.validator_did, validator_b);
+        assert_eq!(next.receipt.previous_receipt_hash, Some(last.receipt_id));
+        assert!(next.exochain_finality_hash.is_some());
+        let new_head = next.receipt_inclusion.unwrap().tree_head;
+
+        let mut bundle_json = Vec::new();
+        for receipt in [&receipts[1], &receipts[2]] {
+            let exported = fetch_receipt_proof(&state, receipt.receipt_id).await;
+            assert_eq!(&exported.receipt, receipt);
+            let proof = exported.inclusion_proof.unwrap();
+            assert_eq!(proof.tree_head, checkpoint);
+            assert!(!proof.siblings.is_empty());
+            assert!(receipt.previous_receipt_hash.is_some());
+            bundle_json.push(
+                serde_json::to_vec(&ReceiptBundle {
+                    format: exo_verify::RECEIPT_BUNDLE_FORMAT_V2.into(),
+                    receipt: exported.receipt,
+                    inclusion_proof: proof,
+                })
+                .unwrap(),
+            );
+        }
+        drop(state);
+        drop(store);
+
+        let entry = |did, public_key, role| KeyBundleEntry {
+            did,
+            public_key,
+            roles: vec![role],
+            valid_from: None,
+            valid_until: None,
+        };
+        let mut trust = TrustInputs {
+            key_bundle: KeyBundle {
+                format: exo_verify::KEY_BUNDLE_FORMAT_V1.into(),
+                version: 1,
+                keys: vec![
+                    entry(validator_a, key_a, KeyRole::Validator),
+                    entry(validator_b, public_b, KeyRole::Validator),
+                    entry(subject.clone(), subject_key.public, KeyRole::Agent),
+                ],
+            },
+            tsa: TsaTrust {
+                signer_spki_der_hex: vec![signer_pin],
+                allowed_policy_oids: vec![policy.into()],
+                ..TsaTrust::default()
+            },
+            latest_tree_head: None,
+            expected_chain_id: Some(receipts[0].receipt_id),
+        };
+
+        for (index, (json, decision)) in bundle_json
+            .iter()
+            .zip([AvcDecision::Allow, AvcDecision::Deny])
+            .enumerate()
+        {
+            let bundle =
+                exo_verify::decode_receipt_bundle(&mut serde_json::Deserializer::from_slice(json))
+                    .unwrap();
+            trust.latest_tree_head = None;
+            let verified = exo_verify::verify_receipt_bundle(&bundle, &trust).unwrap();
+            assert_eq!(verified.receipt_id, receipts[index + 1].receipt_id);
+            assert_eq!(verified.leaf_index, u64::try_from(index + 1).unwrap());
+            assert_eq!(verified.tree_size, 4);
+            assert_eq!(
+                verified.inclusion,
+                InclusionVerification::HistoricalInclusion
+            );
+            assert_eq!(verified.decision, decision);
+            assert_eq!(verified.subject_declared_time, Timestamp::new(1_500_000, 0));
+            if decision == AvcDecision::Deny {
+                assert!(
+                    verified
+                        .reason_codes
+                        .contains(&AvcReasonCode::PermissionDenied)
+                );
+                assert_eq!(verified.tsa_accuracy, None);
+            } else {
+                let accuracy = verified.tsa_accuracy.unwrap();
+                assert_eq!(
+                    (accuracy.seconds, accuracy.millis, accuracy.micros),
+                    (1, 234, 567)
+                );
+            }
+
+            trust.latest_tree_head = Some(checkpoint.clone());
+            assert_eq!(
+                exo_verify::verify_receipt_bundle(&bundle, &trust)
+                    .unwrap()
+                    .inclusion,
+                InclusionVerification::CheckpointMatched
+            );
+            trust.latest_tree_head = Some(new_head.clone());
+            assert_eq!(
+                exo_verify::verify_receipt_bundle(&bundle, &trust),
+                Err(VerifyError::CheckpointMismatch {
+                    proof_tree_size: 4,
+                    latest_tree_size: 5
+                })
+            );
+        }
+
+        if let Some(out) = std::env::var_os("EXO_VERIFY_ROTATION_EXPORT_DIR") {
+            let out = std::path::PathBuf::from(out);
+            for (name, bytes) in [
+                ("receipt-bundle.json", bundle_json.remove(0)),
+                ("deny-receipt-bundle.json", bundle_json.remove(0)),
+                (
+                    "key-bundle.json",
+                    serde_json::to_vec(&trust.key_bundle).unwrap(),
+                ),
+                ("tsa-trust.json", serde_json::to_vec(&trust.tsa).unwrap()),
+                (
+                    "expected-chain-id.json",
+                    serde_json::to_vec(&trust.expected_chain_id.unwrap()).unwrap(),
+                ),
+                (
+                    "checkpoint-a.json",
+                    serde_json::to_vec(&checkpoint).unwrap(),
+                ),
+                ("checkpoint-b.json", serde_json::to_vec(&new_head).unwrap()),
+            ] {
+                std::fs::write(out.join(name), bytes).unwrap();
+            }
+            let vector_inputs = serde_json::json!({
+                "tree_head_cbor_hex": hex::encode(checkpoint.signing_payload().unwrap()),
+                "allow_action": request(0x71, Permission::Read).validation.action.unwrap(),
+                "deny_action": request(0x72, Permission::Write).validation.action.unwrap(),
+            });
+            std::fs::write(
+                out.join("vector-inputs.json"),
+                serde_json::to_vec(&vector_inputs).unwrap(),
+            )
+            .unwrap();
+        }
     }
 
     /// Emit and anchor under validator A, restart under validator B with

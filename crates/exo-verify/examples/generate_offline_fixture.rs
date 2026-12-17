@@ -33,8 +33,7 @@
 
 use std::{
     fs,
-    path::{Path, PathBuf},
-    process::Command,
+    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -62,8 +61,12 @@ use exo_verify::{
     verify_receipt_bundle,
 };
 
-/// Example-arc OID (2.999) used as the test TSA policy.
-const TEST_TSA_POLICY_OID: &str = "2.999.897.1";
+#[path = "../src/test_tsa.rs"]
+mod test_tsa;
+use test_tsa::{
+    TEST_TSA_POLICY_OID, TestTsaTiming, create_test_tsa, spki_der_hex, timestamp_reply,
+};
+
 /// 2026-01-01T00:00:00Z.
 const KEY_VALID_FROM_MS: u64 = 1_767_225_600_000;
 /// 2036-01-01T00:00:00Z.
@@ -85,136 +88,6 @@ fn now_ms() -> u64 {
         .expect("clock after epoch")
         .as_millis();
     u64::try_from(ms).expect("time fits u64")
-}
-
-fn openssl(dir: &Path, args: &[&str]) -> Result<()> {
-    let status = Command::new("openssl")
-        .current_dir(dir)
-        .args(args)
-        .status()?;
-    if !status.success() {
-        return Err(format!("openssl {args:?} failed with {status}").into());
-    }
-    Ok(())
-}
-
-fn spki_der_hex(dir: &Path, cert: &str) -> Result<String> {
-    let pem = Command::new("openssl")
-        .current_dir(dir)
-        .args(["x509", "-in", cert, "-noout", "-pubkey"])
-        .output()?;
-    if !pem.status.success() {
-        return Err("openssl x509 -pubkey failed".into());
-    }
-    let pubkey_pem = dir.join(format!("{cert}.pub.pem"));
-    fs::write(&pubkey_pem, &pem.stdout)?;
-    let der = Command::new("openssl")
-        .current_dir(dir)
-        .args(["pkey", "-pubin", "-in"])
-        .arg(&pubkey_pem)
-        .args(["-outform", "DER"])
-        .output()?;
-    if !der.status.success() {
-        return Err("openssl pkey -outform DER failed".into());
-    }
-    Ok(hex::encode(der.stdout))
-}
-
-/// Throwaway test PKI: a root CA and a TSA signing certificate.
-fn create_test_tsa(dir: &Path) -> Result<()> {
-    openssl(
-        dir,
-        &[
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-sha256",
-            "-nodes",
-            "-keyout",
-            "ca.key",
-            "-out",
-            "ca.crt",
-            "-days",
-            "36500",
-            "-subj",
-            "/CN=EXOCHAIN Test TSA Root CA",
-            "-addext",
-            "basicConstraints=critical,CA:TRUE",
-            "-addext",
-            "keyUsage=critical,keyCertSign,cRLSign",
-        ],
-    )?;
-    openssl(
-        dir,
-        &[
-            "req",
-            "-newkey",
-            "rsa:2048",
-            "-sha256",
-            "-nodes",
-            "-keyout",
-            "tsa.key",
-            "-out",
-            "tsa.csr",
-            "-subj",
-            "/CN=EXOCHAIN Test Timestamp Authority",
-        ],
-    )?;
-    fs::write(
-        dir.join("tsa-ext.cnf"),
-        "basicConstraints=critical,CA:FALSE\n\
-         keyUsage=critical,digitalSignature,nonRepudiation\n\
-         extendedKeyUsage=critical,timeStamping\n\
-         subjectKeyIdentifier=hash\n\
-         authorityKeyIdentifier=keyid\n",
-    )?;
-    openssl(
-        dir,
-        &[
-            "x509",
-            "-req",
-            "-in",
-            "tsa.csr",
-            "-CA",
-            "ca.crt",
-            "-CAkey",
-            "ca.key",
-            "-set_serial",
-            "2",
-            "-days",
-            "36500",
-            "-sha256",
-            "-extfile",
-            "tsa-ext.cnf",
-            "-out",
-            "tsa.crt",
-        ],
-    )?;
-    fs::write(dir.join("tsaserial"), "01\n")?;
-    fs::write(
-        dir.join("ts.cnf"),
-        format!(
-            "[ tsa ]\n\
-             default_tsa = test_tsa\n\
-             [ test_tsa ]\n\
-             dir = .\n\
-             serial = ./tsaserial\n\
-             crypto_device = builtin\n\
-             signer_cert = ./tsa.crt\n\
-             certs = ./ca.crt\n\
-             signer_key = ./tsa.key\n\
-             signer_digest = sha256\n\
-             default_policy = {TEST_TSA_POLICY_OID}\n\
-             digests = sha256\n\
-             accuracy = secs:1\n\
-             ordering = no\n\
-             tsa_name = no\n\
-             ess_cert_id_chain = no\n\
-             ess_cert_id_alg = sha256\n"
-        ),
-    )?;
-    Ok(())
 }
 
 struct Parties {
@@ -404,21 +277,14 @@ fn main() -> Result<()> {
         previous_receipt_hash: Some(second.receipt_id),
     };
     let request = build_timestamp_request(&subject, TEST_TSA_POLICY_OID)?;
-    fs::write(work.join("req.tsq"), &request.der)?;
-    openssl(
+    let response = timestamp_reply(
         &work,
-        &[
-            "ts",
-            "-reply",
-            "-config",
-            "ts.cnf",
-            "-queryfile",
-            "req.tsq",
-            "-out",
-            "resp.tsr",
-        ],
+        &request.der,
+        &TestTsaTiming {
+            accuracy: Some((1, 0, 0)),
+            precision_digits: 0,
+        },
     )?;
-    let response = fs::read(work.join("resp.tsr"))?;
     let anchors = Rfc3161TrustAnchors::new(Vec::new(), vec![ca_spki.clone()])?;
     let verified = verify_timestamp_response_with_trust_anchors(
         &response,
@@ -557,7 +423,10 @@ fn main() -> Result<()> {
     };
     let verified = verify_receipt_bundle(&bundle, &trust)?;
     assert!(verified.human_approval_present_unverified);
-    assert_ne!(verified.subject_signed_at, verified.trusted_time);
+    let upper_bound = verified
+        .action_evidence_existed_by
+        .ok_or("fixture timestamp must provide an upper bound from its requested accuracy")?;
+    assert_ne!(verified.subject_declared_time, upper_bound);
 
     fs::create_dir_all(out_dir.join("tsa"))?;
     let write_json = |name: &str, value: &dyn erased::Json| -> Result<()> {

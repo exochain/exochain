@@ -94,8 +94,22 @@ digest_two="$(run_validator "$raw_root" "$metadata_file" "$lock_file" "$canonica
 # (libp2p-gossipsub 0.49.5, libp2p-quic 0.13.1, quinn-udp 0.5.16, rustix
 # 1.1.6, hyper 1.12.0, url 2.5.9 / form_urlencoded 1.2.3, libsqlite3-sys
 # 0.39.1). Two independent canonical validations produced identical
-# bytes and digest.
-expected_digest=c003c3562606c1576a68ba53baec141de4de4ee0479ec5f97215d600f880a3d5
+# bytes and digest. Refreshed for snow 0.9.7 (RUSTSEC-2026-0626): the
+# previous digest was first reproduced from the unmodified lock, then two
+# independent validations of the updated lock produced this digest.
+# Refreshed for the RISC Zero 3.1.0 remediation (risc0-zkvm 3.1.0; risc0
+# circuits 4.1.0; risc0-zkp/binfmt/groth16 3.0.6; risc0-core 3.0.2;
+# risc0-zkvm-platform and risc0-zkos-v1compat 2.2.3): the previous digest
+# 4977f55c... was first reproduced from the unmodified lock, then two
+# independent validations of the updated lock produced this digest.
+# Refreshed for serde_json 1.0.157.
+# Refreshed for ark-crypto-primitives 0.5.1 (RUSTSEC-2026-0664): the
+# previous digest 871994f3... was first reproduced from the unmodified lock,
+# then two independent validations of the updated lock produced this digest.
+# The only component change is ark-crypto-primitives 0.5.0 -> 0.5.1; the only
+# other dependency-edge change is data-encoding-macro-internal now depending
+# on syn 2.0.111 instead of syn 1.0.109.
+expected_digest=dfd65e295833b380dd79193e54ab9c6bf167fa394d638ea490a7707d08cf7893
 [ "$digest_one" = "$expected_digest" ] && [ "$digest_two" = "$expected_digest" ] \
   || fail "exact cargo-cyclonedx 0.5.9 corpus did not produce the reviewed canonical digest"
 /usr/bin/diff -ru "$canonical_one" "$canonical_two" >/dev/null \

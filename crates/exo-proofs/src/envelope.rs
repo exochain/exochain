@@ -242,24 +242,24 @@ pub fn default_registry() -> Vec<BackendDescriptor> {
 // RiscZero verifier-integration seam (VCG-001b)
 // ---------------------------------------------------------------------------
 
-/// Integration seam for the audited RISC Zero receipt verifier.
+/// Integration seam for the RISC Zero receipt verifier.
 ///
 /// Ratified decision D1 (2026-07-02, `GAP-REGISTRY.md` VCG-001) selects RISC
 /// Zero as the production backend family, with Groth16 wrapping for receipt
 /// compression, server-side-only proving, and a verifier that "stays small,
-/// in-workspace, and pinned, and carries the external audit budget." That
-/// audit has not happened yet, and the `risc0-zkvm` crate itself is not a
-/// workspace dependency — vendoring it is precisely the reviewed-dependency
-/// supply-chain event D1 defers until review lands.
+/// in-workspace, and pinned, and carries the external audit budget." The
+/// pinned `risc0-zkvm` verifier is vendored behind the default
+/// `risc0-verifier` feature, but its external audit has not happened yet,
+/// so the registry entry stays `PendingExternalReview` (VCG-001).
 ///
-/// This trait exists so that event has exactly one, small, localized
-/// plug-in point: **this is where the audited risc0 `Receipt::verify` (or
-/// equivalent image-id-bound verification) call goes.** Implementing this
-/// trait against the real `risc0-zkvm` verifier — and swapping
-/// [`ProofEnvelope::verify`]'s `BackendId::RiscZero` arm to call it instead
-/// of failing closed — is the entire VCG-001c (or later) green-stage change.
-/// Until then, [`FailClosedRiscZeroVerifier`] is the only implementation,
-/// and it never returns `Ok(true)`.
+/// With the default `risc0-verifier` feature, [`ProofEnvelope::verify`]'s
+/// `BackendId::RiscZero` arm calls `crate::riscz::Risc0Groth16Verifier`
+/// through this trait, so a receipt that verifies against the envelope's
+/// image id and binding digest returns `Ok(true)`. Without the feature the
+/// arm calls no verifier and refuses with
+/// `Err(ProofError::VerificationFailed)`. [`FailClosedRiscZeroVerifier`] is
+/// a second, fail-closed implementation that `verify` does not use; it
+/// never returns `Ok(true)`.
 pub trait RiscZeroReceiptVerifier {
     /// Verifies a RISC Zero execution receipt against the given image id (or
     /// verifier key bytes) and the envelope's journal-binding digest.
@@ -293,18 +293,18 @@ pub trait RiscZeroReceiptVerifier {
     ) -> Result<bool>;
 }
 
-/// Fail-closed default [`RiscZeroReceiptVerifier`]: refuses every receipt.
+/// Fail-closed [`RiscZeroReceiptVerifier`]: refuses every receipt.
 ///
-/// This is the only [`RiscZeroReceiptVerifier`] implementation in this
-/// crate today. It exists so [`ProofEnvelope::verify`] has a concrete seam
-/// to call for `BackendId::RiscZero` rather than inlining the refusal —
-/// swapping this type out for one backed by the audited `risc0-zkvm`
-/// verifier (once external cryptographic review lands) is the intended,
-/// localized future change. It must never be changed to return `Ok(true)`
-/// without that review having actually happened; doing so would be exactly
-/// the false soundness claim ratified decision D1 and the VCG-001b
-/// anti-overclaim regression locks (`tests/riscz_verifier_scaffold.rs`)
-/// exist to prevent.
+/// [`ProofEnvelope::verify`] does not use this type: with the default
+/// `risc0-verifier` feature its `BackendId::RiscZero` arm calls
+/// `crate::riscz::Risc0Groth16Verifier`, and without the feature it refuses
+/// with `Err(ProofError::VerificationFailed)` without calling any verifier.
+/// This type remains a public implementation that refuses closed for any
+/// caller that needs one. It must never be changed to return `Ok(true)`;
+/// doing so would be exactly the false soundness claim ratified decision D1
+/// and the VCG-001b anti-overclaim regression locks
+/// (`tests/riscz_verifier_scaffold.rs`) exist to prevent. The registry entry
+/// stays `PendingExternalReview` (VCG-001).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FailClosedRiscZeroVerifier;
 
@@ -451,10 +451,10 @@ impl ProofEnvelope {
 
     /// Runs the RISC Zero seam against `verifier`, threading the serialized
     /// `receipt_bytes` (objective O-1.2) and binding the full envelope context
-    /// via [`Self::binding_digest`] (objective O-1.1). Production
-    /// [`Self::verify`] passes [`FailClosedRiscZeroVerifier`]; tests inject a
-    /// spy to assert the receipt bytes and the binding digest actually reach
-    /// the verifier.
+    /// via [`Self::binding_digest`] (objective O-1.1). With the default
+    /// `risc0-verifier` feature, [`Self::verify`] passes the host verifier
+    /// `crate::riscz::Risc0Groth16Verifier`; tests inject a spy to assert the
+    /// receipt bytes and the binding digest actually reach the verifier.
     fn verify_riscz(
         &self,
         receipt_bytes: &[u8],
@@ -473,22 +473,22 @@ impl ProofEnvelope {
     ///
     /// `receipt_bytes` are the serialized risc0 `Receipt`/proof bytes to check
     /// (objective O-1.2). They are threaded down to the
-    /// [`RiscZeroReceiptVerifier`] seam for the [`BackendId::RiscZero`] arm so
-    /// the future audited verifier can decode and check them; the
-    /// [`FailClosedRiscZeroVerifier`] default ignores them and still refuses.
+    /// [`RiscZeroReceiptVerifier`] seam for the [`BackendId::RiscZero`] arm,
+    /// where the host verifier decodes and checks them (or the arm refuses
+    /// outright when the `risc0-verifier` feature is disabled).
     /// The `UnauditedBlake3Standin` and `Unknown` arms never inspect
     /// `receipt_bytes` — for them it is simply an unused parameter — so passing
     /// any value (including `&[]`) cannot change their fail-closed outcomes.
     ///
-    /// No backend has a working, externally-reviewed verifier wired yet:
-    /// the unaudited blake3 stand-in is feature-gated and still a fail-closed
-    /// stub even when opted into (VCG-001a), and the RISC Zero seam
-    /// (VCG-001b, ratified decision D1) is wired but pending external
-    /// cryptographic review (see [`RiscZeroReceiptVerifier`]). Fail-closed:
-    /// **every** backend currently registered returns a typed error here —
-    /// there is no verifier wired for any backend at this stage. This is a
-    /// deliberate success-shaped surface trap avoidance: `verify()` must
-    /// never report `Ok(true)` unless it actually verified something.
+    /// No backend has an externally-reviewed verifier yet: the unaudited
+    /// blake3 stand-in is feature-gated and still a fail-closed stub even when
+    /// opted into (VCG-001a). The RISC Zero arm (VCG-001b, ratified decision
+    /// D1) runs the vendored risc0 verifier when `risc0-verifier` is enabled,
+    /// but that verify path is still pending external cryptographic review
+    /// and the VCG-001 registry entry stays `PendingExternalReview`. This is
+    /// a deliberate success-shaped surface trap avoidance: `verify()` must
+    /// never report `Ok(true)` unless a receipt actually verified against the
+    /// envelope's image id and binding digest.
     ///
     /// Behavior:
     /// - Unknown/unregistered backend id → `Err(ProofError::InvalidProofFormat)`
@@ -501,13 +501,13 @@ impl ProofEnvelope {
     ///   wired for this backend yet — construction/wrapping of an envelope
     ///   for this backend is feature-gated as above, but *verification* is
     ///   not implemented at all.
-    /// - [`BackendId::RiscZero`] → always refuses with
-    ///   `Err(ProofError::VerificationFailed)` via
-    ///   [`FailClosedRiscZeroVerifier`], independent of the
-    ///   `unaudited-pedagogical-proofs` feature flag (that flag only gates
-    ///   this crate's own blake3 stand-in, not the RiscZero seam). The
-    ///   refusal reason names pending external review, not a missing
-    ///   feature opt-in.
+    /// - [`BackendId::RiscZero`] → with the default `risc0-verifier` feature,
+    ///   calls `crate::riscz::Risc0Groth16Verifier` (via the private seam
+    ///   above) and returns its result; without that feature, refuses with
+    ///   `Err(ProofError::VerificationFailed)`. Either way this is independent
+    ///   of the `unaudited-pedagogical-proofs` flag (that flag only gates this
+    ///   crate's own blake3 stand-in), and it does not promote VCG-001 out of
+    ///   `PendingExternalReview`.
     pub fn verify(&self, receipt_bytes: &[u8]) -> Result<bool> {
         self.validate_backend()?;
 
@@ -580,6 +580,33 @@ impl CgrZkPublicInputs {
             output_hash: hash_from_bytes(&inputs[2], "output_hash")?,
             trace_hash: hash_from_bytes(&inputs[3], "trace_hash")?,
         })
+    }
+
+    /// The canonical CGR `ExecutionReceipt` envelope for these public inputs.
+    ///
+    /// This is the single field construction shared by the CGR producer
+    /// (`exo-cgr-prover`) and the CGR verification boundary (the node's
+    /// `exochain_verify_cgr_proof` handler), so the two cannot drift:
+    /// [`ProofStatementKind::ExecutionReceipt`], [`BackendId::RiscZero`],
+    /// version `1`, the four 32-byte public inputs in combinator, input,
+    /// output, trace order, `commitment_roots = [trace_hash]`, the supplied
+    /// trusted guest image id, and the supplied CGR trace-spec domain
+    /// separator.
+    #[must_use]
+    pub fn execution_receipt_envelope(
+        &self,
+        guest_image_id: &[u8],
+        domain_separator: &[u8],
+    ) -> ProofEnvelope {
+        ProofEnvelope {
+            statement_kind: ProofStatementKind::ExecutionReceipt,
+            backend_id: BackendId::RiscZero,
+            version: 1,
+            public_inputs: self.to_public_inputs(),
+            commitment_roots: vec![self.trace_hash],
+            verifier_key_or_image_id: guest_image_id.to_vec(),
+            domain_separator: domain_separator.to_vec(),
+        }
     }
 }
 

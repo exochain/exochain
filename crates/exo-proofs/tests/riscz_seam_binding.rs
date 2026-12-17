@@ -127,3 +127,37 @@ fn binding_digest_binds_image_id() {
         "binding digest MUST change when the verifier key / image id changes"
     );
 }
+
+/// The shared CGR constructor (used by the producer and by the node's
+/// verification boundary) yields exactly the reviewed field layout.
+#[test]
+fn cgr_execution_receipt_envelope_has_the_contract_fields() {
+    use exo_proofs::envelope::CgrZkPublicInputs;
+    let public = CgrZkPublicInputs {
+        combinator_hash: Hash256([1u8; 32]),
+        input_hash: Hash256([2u8; 32]),
+        output_hash: Hash256([3u8; 32]),
+        trace_hash: Hash256([4u8; 32]),
+    };
+    let envelope = public.execution_receipt_envelope(&[9u8; 32], b"exo.cgr.reduction_trace.v1");
+    assert_eq!(
+        envelope.statement_kind,
+        ProofStatementKind::ExecutionReceipt
+    );
+    assert_eq!(envelope.backend_id, BackendId::RiscZero);
+    assert_eq!(envelope.version, 1);
+    assert_eq!(
+        envelope.public_inputs,
+        vec![vec![1u8; 32], vec![2u8; 32], vec![3u8; 32], vec![4u8; 32]]
+    );
+    assert_eq!(envelope.commitment_roots, vec![Hash256([4u8; 32])]);
+    assert_eq!(envelope.verifier_key_or_image_id, vec![9u8; 32]);
+    assert_eq!(
+        envelope.domain_separator,
+        b"exo.cgr.reduction_trace.v1".to_vec()
+    );
+    assert_eq!(
+        CgrZkPublicInputs::from_public_inputs(&envelope.public_inputs).unwrap(),
+        public
+    );
+}

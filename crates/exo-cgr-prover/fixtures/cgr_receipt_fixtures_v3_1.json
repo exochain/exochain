@@ -1,0 +1,123 @@
+{
+  "envelope": {
+    "binding_digest": "18803e9218f2bb4031ab24a66206e57782171a4163214a364ba04ffa15da62f3",
+    "binding_payload_sha256": "4bb758ccaafbf615600f8bc614ef0b543a84a586c9bdfe76d9a4ebc6b088ab1a",
+    "file": "cgr_identity_v3_1_envelope.cbor",
+    "sha256": "6dc286dc2bbb73f7431e066c98882a932135cc85c0b119afdb166c60e6504469"
+  },
+  "expected_journal": "canonical CBOR of ProofEnvelope::binding_payload(); BLAKE3(journal) == binding_digest",
+  "groth16": {
+    "prover_image": "risczero/risc0-groth16-prover:v2026-10-20.1",
+    "prover_image_id": "sha256:e8c2068fb34bbc41447255aa980a89cbb7d6e5a80c0d66041264431f2a955e47",
+    "prover_image_repo_digests": "[\"risczero/risc0-groth16-prover@sha256:e8c2068fb34bbc41447255aa980a89cbb7d6e5a80c0d66041264431f2a955e47\"]",
+    "setup_id": "v2026-10-20.1",
+    "shrink_wrap": "docker (no CUDA on the proving host)"
+  },
+  "guest": {
+    "elf_bytes": 474056,
+    "elf_sha256": "7116decfe11f9ae556294991a8ae006c1f62ae712e074c00e82718ac7a062c53",
+    "image_id": "99e5ac563b5dcb7ff1d8f473e1956c92a12b57ae794a925c665e86b24567c8ed",
+    "image_id_file": "cgr_guest_image_id.hex",
+    "image_id_words": [
+      1454171545,
+      2144034107,
+      1945426161,
+      2456589793,
+      2924948385,
+      1553091193,
+      2995150438,
+      3989333829
+    ]
+  },
+  "legacy_rejection_fixtures": [
+    {
+      "file": "cgr_identity_receipt.cbor",
+      "sha256": "1336a588a1e0f5b7762ee0e8b5ba5acf96a416b2cacff65411be0f9e01142d79"
+    },
+    {
+      "file": "cgr_identity_envelope.cbor",
+      "sha256": "c3a23260167feaaeac66869ef6901ee8dc8e8faaa6c3e7f3f36bf2866a0ff888"
+    }
+  ],
+  "lockfiles": [
+    {
+      "path": "Cargo.lock",
+      "sha256": "62e45c0346e8be232b0c30744f26167d2990105540304d36ec4f6f1c8b338ce3"
+    },
+    {
+      "path": "crates/exo-cgr-methods/guest/Cargo.lock",
+      "sha256": "31ce408bd40da902c2dcf46400a68c3064bb4200ab893a7a9c23de08a22825cb"
+    },
+    {
+      "path": "crates/exo-cgr-prover/Cargo.lock",
+      "sha256": "76cefaf416ac265124d5eb2ff0c4e0cd1d84d20aa6b64c3485b01cd1fdb3b034"
+    }
+  ],
+  "note": "Fresh proof bytes vary between runs; the guest image id, statement, envelope and verified outcome must not.",
+  "receipts": [
+    {
+      "bytes": 317218,
+      "file": "cgr_identity_v3_1_composite_receipt.cbor",
+      "format": "composite",
+      "journal_is_binding_payload": true,
+      "prover": "ipc",
+      "receipt_variant": "Composite",
+      "sha256": "d003e310b476b60cb6d53c38ce72142771c39151cfb563d0fd836f0e7ee1ecf7"
+    },
+    {
+      "bytes": 3291,
+      "file": "cgr_identity_v3_1_groth16_receipt.cbor",
+      "format": "groth16",
+      "journal_is_binding_payload": true,
+      "prover": "ipc",
+      "receipt_variant": "Groth16",
+      "sha256": "2bcd12c9a3a613e8518db99835e605108804441c70fe6343e65f732b607cc64b"
+    }
+  ],
+  "schema": "exochain.cgr_receipt_fixtures.v1",
+  "source": {
+    "commit": "9fda166111e8d0faaba7c05738143b6c9a540116",
+    "modified_tracked_paths_outside_fixtures": [],
+    "note": "tree is `git rev-parse HEAD^{tree}` of the generating checkout and identifies the source exactly, independent of commit signing; commit is informational. The generator refuses tracked modifications outside crates/exo-cgr-prover/fixtures/.",
+    "tree": "69c0edcbde3d8eab9a47ddecb6e911454d4e513f"
+  },
+  "statement": {
+    "combinator": "Identity",
+    "combinator_hash": "ee5c95580cf0c5059b3aadce417488f35ad3b94a56f2617b6290fd092582dda2",
+    "input": {
+      "k": "v"
+    },
+    "input_hash": "3057d7b5af00d26c4c5c0da647210ab1897f23c6e57691cc23bb722bb962ec2f",
+    "output_hash": "c46f9aa251c1ad5b0f2e58f6427e27f8118b943f38148bd990e5f7c1177b53b1",
+    "trace_hash": "a53cf0b5846731e37b9ed0c27d21847921f0e25fda7e5eb2d20d0c2b52a0bf60",
+    "trace_spec": "exo.cgr.reduction_trace.v1"
+  },
+  "tools": {
+    "cargo_risczero": "cargo-risczero 3.1.0",
+    "docker": "29.3.0",
+    "host_rustc": "rustc 1.98.1 (48a229cea 2026-09-01)\nbinary: rustc\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\ncommit-date: 2026-09-01\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.1\nLLVM version: 22.1.8",
+    "r0vm": "risc0-r0vm 3.1.0",
+    "risc0_zkvm_crate": "3.1.0",
+    "rzup": "rzup 0.6.0",
+    "rzup_components": "Installed components:\n--------------------\n\ncargo-risczero\n* 3.1.0\n\ncpp\n* 2024.1.5\n\nr0vm\n* 3.1.0\n\nrust\n* 1.97.0\n\nrzup home: /home/john/.risc0"
+  },
+  "verifier": {
+    "composite_receipt_verifier_parameters": "845fdbd075885618df947dbd97d955440b1eb3b06cdd7146f1b87deed50a2023",
+    "composite_verifier_parameters_digest": "845fdbd075885618df947dbd97d955440b1eb3b06cdd7146f1b87deed50a2023",
+    "groth16_bn254_control_id": "de81d091ba14062acb5023b3b36deee95624e3fd47475cb7ff64aed5f9eac20a",
+    "groth16_control_root": "e6feef13db7aed4a731c7b0852de1f5c89b137726073f625d05333184d3a551d",
+    "groth16_receipt_verifier_parameters": "e71e6620a834f4d8dc1998476b865a9a6437a14474f9442cf8664f9ec22a5eee",
+    "groth16_verifier_parameters_digest": "e71e6620a834f4d8dc1998476b865a9a6437a14474f9442cf8664f9ec22a5eee",
+    "groth16_verifying_key_digest": "18301ef2b357cbc41fbfb3ca5ba6bf0dc0711255eab37666f6b3672d44bf553a",
+    "locked_risc0_versions": {
+      "risc0-binfmt": "3.0.6",
+      "risc0-circuit-keccak": "4.1.0",
+      "risc0-circuit-recursion": "4.1.0",
+      "risc0-circuit-rv32im": "4.1.0",
+      "risc0-groth16": "3.0.6",
+      "risc0-zkp": "3.0.6",
+      "risc0-zkvm": "3.1.0"
+    },
+    "note": "Verification key record of the locked risc0-zkvm 3.1.0 verifier. Each committed receipt's verifier_parameters was asserted equal to the matching digest before writing."
+  }
+}

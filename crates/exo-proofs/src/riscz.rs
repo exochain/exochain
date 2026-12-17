@@ -18,7 +18,8 @@
 //!
 //! [`Risc0Groth16Verifier`] is a concrete [`crate::envelope::RiscZeroReceiptVerifier`]
 //! implementation backed by the actual, vendored `risc0-zkvm` crate (verifier-only:
-//! `default-features = false, features = ["std"]` — no prover, no client API, no
+//! `default-features = false, features = ["std", "disable-dev-mode"]` — no
+//! development-mode receipts, no prover, no client API, no
 //! Bonsai remote-proving surface). It exists as a **reviewable artifact**, frozen
 //! for external cryptographic review (ratified decision D1, `GAP-REGISTRY.md`
 //! VCG-001).
@@ -62,9 +63,10 @@ use crate::{
 
 /// Real, vendored RISC Zero Groth16 receipt verifier.
 ///
-/// See the module docs for the full verification contract and the standing
-/// prohibition on wiring this into [`crate::envelope::ProofEnvelope::verify`]
-/// or promoting the registry entry before external cryptographic review.
+/// See the module docs for the full verification contract.
+/// [`crate::envelope::ProofEnvelope::verify`] dispatches RISC Zero envelopes
+/// here; the standing prohibition is on promoting the VCG-001 registry entry
+/// out of `PendingExternalReview` before external cryptographic review.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Risc0Groth16Verifier;
 
@@ -75,16 +77,26 @@ impl RiscZeroReceiptVerifier for Risc0Groth16Verifier {
         image_id_or_verifier_key: &[u8],
         journal_digest: &Hash256,
     ) -> Result<bool> {
-        // Step 1: decode receipt_bytes as canonical CBOR into a risc0 Receipt.
+        // Step 1: decode receipt_bytes as one CBOR-encoded risc0 Receipt.
         // Uses ciborium (this crate's canonical wire format elsewhere) rather
         // than bincode/postcard: those codecs live behind risc0-zkvm's
         // `client`/`prove` features, which this verifier-only vendoring
-        // deliberately does not enable.
-        let receipt: Receipt = ciborium::from_reader(receipt_bytes).map_err(|err| {
+        // deliberately does not enable. The decoder reads from a cursor that
+        // must be fully consumed: bytes after the one encoded Receipt are a
+        // framing error, refused rather than silently ignored.
+        let mut unread = receipt_bytes;
+        let receipt: Receipt = ciborium::from_reader(&mut unread).map_err(|err| {
             ProofError::DeserializationError(format!(
-                "failed to decode receipt_bytes as a canonical-CBOR risc0 Receipt: {err}"
+                "failed to decode receipt_bytes as exactly one CBOR-encoded risc0 Receipt: {err}"
             ))
         })?;
+        if !unread.is_empty() {
+            return Err(ProofError::DeserializationError(format!(
+                "receipt_bytes carry {} trailing byte(s) after the CBOR-encoded risc0 \
+                 Receipt; exactly one CBOR-encoded receipt, with no trailing bytes, is accepted",
+                unread.len()
+            )));
+        }
 
         // Step 2: parse the image id / verifier key bytes into a risc0 Digest
         // (32 bytes, fixed width). Any other length is rejected.
@@ -125,24 +137,14 @@ impl RiscZeroReceiptVerifier for Risc0Groth16Verifier {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
-    //! Honesty note (VCG-001c): these tests exercise the fail-closed /
-    //! rejection paths of [`Risc0Groth16Verifier::verify_receipt`] against
-    //! malformed, garbage, and structurally-invalid input. They do NOT
-    //! exercise the accept path (a genuinely valid Groth16 receipt verifying
-    //! successfully) — that would require either a real serialized risc0
-    //! `Receipt` fixture or the `prove` feature (guest ELF + prover stack),
-    //! and this crate deliberately vendors risc0-zkvm verifier-only
-    //! (`default-features = false, features = ["std"]`), excluding `prove`.
-    //! risc0-zkvm 3.0.5 as distributed on crates.io ships no serialized
-    //! `Receipt`/`Groth16Receipt` test vector usable from the verify-only
-    //! feature surface (checked directly against the vendored crate source
-    //! under `~/.cargo/registry/src/.../risc0-zkvm-3.0.5`; `risc0-groth16`
-    //! ships raw `ark-groth16` proof/vk/public-input JSON fixtures under
-    //! `tests/data/`, but those are not a serialized `risc0_zkvm::Receipt`
-    //! and wrapping them into one is exactly the `prove`-only surface this
-    //! seam avoids). A happy-path test is therefore deferred to a follow-up
-    //! that lands a committed real-receipt fixture (see the `#[ignore]`d stub
-    //! below) rather than faked here.
+    //! Rejection paths of [`Risc0Groth16Verifier::verify_receipt`] against
+    //! malformed, garbage and structurally invalid input, plus the accept
+    //! path against a genuine Groth16 receipt. The accept-path fixture is a
+    //! real RISC Zero 3.1.0 Groth16 receipt for the CGR Identity reduction,
+    //! produced out of band by `crates/exo-cgr-prover`'s
+    //! `generate-cgr-receipt-fixture` with the full prove stack and committed
+    //! with a manifest (`cgr_receipt_fixtures_v3_1.json`). This crate still
+    //! vendors risc0-zkvm verifier-only; nothing here proves.
 
     use exo_core::types::Hash256;
 
@@ -210,15 +212,67 @@ mod tests {
         );
     }
 
+    fn cgr_fixture(name: &str) -> Vec<u8> {
+        let path = format!(
+            "{}/../exo-cgr-prover/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(&path).unwrap_or_else(|err| panic!("missing CGR fixture {path}: {err}"))
+    }
+
+    fn groth16_fixture() -> (Vec<u8>, crate::envelope::ProofEnvelope) {
+        let receipt = cgr_fixture("cgr_identity_v3_1_groth16_receipt.cbor");
+        let envelope_bytes = cgr_fixture("cgr_identity_v3_1_envelope.cbor");
+        let envelope = ciborium::from_reader(envelope_bytes.as_slice()).expect("decode envelope");
+        (receipt, envelope)
+    }
+
     #[test]
-    #[ignore = "needs a committed real-receipt fixture (follow-up, see module docs): \
-                risc0-zkvm 3.0.5 ships no serialized Receipt/Groth16Receipt test vector \
-                reachable without the excluded 'prove' feature, and this test must not \
-                fake acceptance. Once a real, small, committable Groth16 receipt fixture \
-                exists (generated out-of-band with the full prove stack and committed as \
-                a binary fixture), this test should decode it, call verify_receipt with \
-                its true image id and journal digest, and assert Ok(true)."]
     fn accepts_a_genuinely_valid_groth16_receipt() {
-        unimplemented!("deferred: requires a committed real-receipt fixture; see #[ignore] reason")
+        let (receipt_bytes, envelope) = groth16_fixture();
+        let receipt: risc0_zkvm::Receipt =
+            ciborium::from_reader(receipt_bytes.as_slice()).expect("decode receipt");
+        assert!(
+            matches!(receipt.inner, risc0_zkvm::InnerReceipt::Groth16(_)),
+            "the accept-path fixture must be a Groth16 receipt"
+        );
+        assert_eq!(
+            envelope.verifier_key_or_image_id,
+            crate::cgr_guest_image::CGR_GUEST_IMAGE_ID.to_vec()
+        );
+        let journal_digest = envelope.binding_digest().expect("binding digest");
+        let result = verifier().verify_receipt(
+            &receipt_bytes,
+            &crate::cgr_guest_image::CGR_GUEST_IMAGE_ID,
+            &journal_digest,
+        );
+        assert!(
+            matches!(result, Ok(true)),
+            "a genuine RISC Zero 3.1.0 Groth16 receipt must verify, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn genuine_groth16_receipt_is_rejected_for_another_journal_or_guest() {
+        let (receipt_bytes, envelope) = groth16_fixture();
+        let journal_digest = envelope.binding_digest().expect("binding digest");
+        let mut other_journal = journal_digest;
+        other_journal.0[0] ^= 1;
+        assert!(
+            verifier()
+                .verify_receipt(
+                    &receipt_bytes,
+                    &crate::cgr_guest_image::CGR_GUEST_IMAGE_ID,
+                    &other_journal
+                )
+                .is_err()
+        );
+        let mut other_guest = crate::cgr_guest_image::CGR_GUEST_IMAGE_ID;
+        other_guest[31] ^= 1;
+        assert!(
+            verifier()
+                .verify_receipt(&receipt_bytes, &other_guest, &journal_digest)
+                .is_err()
+        );
     }
 }

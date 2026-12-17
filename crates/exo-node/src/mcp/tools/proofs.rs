@@ -21,11 +21,14 @@ use exo_core::{
     Did, Hash256, Timestamp,
     hash::{merkle_proof, merkle_root, merkle_root_with_leaf_count},
 };
-use exo_gatekeeper::{CgrReductionTrace, Combinator, CombinatorInput};
+use exo_gatekeeper::{CGR_TRACE_SPEC, CgrReductionTrace, Combinator, CombinatorInput};
 use exo_legal::evidence::{
     create_evidence_from_hash, custody_chain_digest, transfer_custody, verify_chain_of_custody,
 };
-use exo_proofs::envelope::ProofEnvelope;
+use exo_proofs::{
+    cgr_guest_image::CGR_GUEST_IMAGE_ID,
+    envelope::{CgrZkPublicInputs, ProofEnvelope},
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -729,7 +732,7 @@ pub fn execute_generate_merkle_proof(params: &Value, _context: &NodeContext) -> 
 pub fn verify_cgr_proof_definition() -> ToolDefinition {
     ToolDefinition {
         name: "exochain_verify_cgr_proof".to_owned(),
-        description: "Verify a CGR reduction by deterministic combinator replay. Optional RISC Zero receipt_hex + envelope are verified with Receipt::verify. Hash-only claims are refused.".to_owned(),
+        description: "Verify a CGR reduction by deterministic combinator replay. Optional RISC Zero receipt_hex + envelope are verified with Receipt::verify against the trusted guest image id; the envelope must equal the one derived from the replayed trace, and a supplied proof that fails verification is an error, never replay-only success. Callers that require a ZK proof must require risc0_ok=true. Hash-only claims are refused.".to_owned(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -778,9 +781,58 @@ pub fn verify_cgr_proof_definition() -> ToolDefinition {
     }
 }
 
+/// The CGR envelope the node expects for a successfully replayed trace.
+///
+/// Derived at the verification boundary from the replayed trace and the
+/// candidate's trusted guest image id
+/// ([`exo_proofs::cgr_guest_image::CGR_GUEST_IMAGE_ID`]) with the field
+/// construction the producer also uses
+/// ([`CgrZkPublicInputs::execution_receipt_envelope`]). A supplied envelope
+/// is accepted only if it equals this value, so neither the guest image id
+/// nor the statement context is caller-controlled.
+#[must_use]
+pub fn expected_cgr_envelope(trace: &CgrReductionTrace) -> ProofEnvelope {
+    CgrZkPublicInputs {
+        combinator_hash: trace.combinator_hash,
+        input_hash: trace.input_hash,
+        output_hash: trace.output_hash,
+        trace_hash: trace.trace_hash,
+    }
+    .execution_receipt_envelope(&CGR_GUEST_IMAGE_ID, CGR_TRACE_SPEC.as_bytes())
+}
+
+/// Environment variable that asks RISC Zero for development-mode receipts.
+const RISC0_DEV_MODE_ENV: &str = "RISC0_DEV_MODE";
+
+/// Whether `RISC0_DEV_MODE` is enabled, by RISC Zero's own reading of it
+/// (`1`, `true` or `yes`, case-insensitive), through an injected lookup.
+///
+/// The host verifier compiles RISC Zero with `disable-dev-mode`, so a
+/// development receipt can never verify. With that feature compiled in,
+/// risc0-zkvm 3.1.0 panics on every receipt verification while the variable
+/// is enabled, so the receipt-bearing path checks it first and refuses with
+/// a structured tool error instead.
+fn risc0_dev_mode_enabled(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    env(RISC0_DEV_MODE_ENV).is_some_and(|value| {
+        let value = value.to_ascii_lowercase();
+        value == "1" || value == "true" || value == "yes"
+    })
+}
+
 /// Execute the `exochain_verify_cgr_proof` tool.
 #[must_use]
-pub fn execute_verify_cgr_proof(params: &Value, _context: &NodeContext) -> ToolResult {
+pub fn execute_verify_cgr_proof(params: &Value, context: &NodeContext) -> ToolResult {
+    execute_verify_cgr_proof_with_env(params, context, &|name| std::env::var(name).ok())
+}
+
+/// [`execute_verify_cgr_proof`] with the process-environment lookup
+/// injected, so the `RISC0_DEV_MODE` refusal is testable without mutating
+/// the global environment.
+fn execute_verify_cgr_proof_with_env(
+    params: &Value,
+    _context: &NodeContext,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> ToolResult {
     if let Err(result) = required_hash256_hex_claim(params, "proof_hash") {
         return result;
     };
@@ -884,6 +936,16 @@ pub fn execute_verify_cgr_proof(params: &Value, _context: &NodeContext) -> ToolR
 
     let mut risc0_ok = false;
     if envelope_present {
+        if risc0_dev_mode_enabled(env) {
+            return ToolResult::error(
+                json!({
+                    "error": "RISC Zero receipt verification is refused while RISC0_DEV_MODE is enabled in the node environment; development mode is compiled out of the verifier and must not be set on a node",
+                    "replay_ok": true,
+                    "risc0_ok": false,
+                })
+                .to_string(),
+            );
+        }
         let envelope: ProofEnvelope = match serde_json::from_value(params["envelope"].clone()) {
             Ok(value) => value,
             Err(_) => return tool_error("envelope is not a valid ProofEnvelope"),
@@ -899,7 +961,22 @@ pub fn execute_verify_cgr_proof(params: &Value, _context: &NodeContext) -> ToolR
             Ok(bytes) => bytes,
             Err(_) => return tool_error("receipt_hex must be valid hexadecimal"),
         };
-        match envelope.verify(&receipt_bytes) {
+        // The supplied envelope must be exactly the one derived from the
+        // replayed trace and the trusted guest image id. A mismatched guest,
+        // statement, public input, root, version or domain is a tool error;
+        // it must never fall back to replay-only success.
+        let expected = expected_cgr_envelope(&trace);
+        if envelope != expected {
+            return ToolResult::error(
+                json!({
+                    "error": "envelope does not match the CGR envelope derived from the replayed trace and the trusted guest image id",
+                    "replay_ok": true,
+                    "risc0_ok": false,
+                })
+                .to_string(),
+            );
+        }
+        match expected.verify(&receipt_bytes) {
             Ok(true) => risc0_ok = true,
             Ok(false) => {
                 return ToolResult::error(
@@ -1623,6 +1700,10 @@ mod tests {
         assert!(!result.is_error, "{}", result.content[0].text());
         let v: Value = serde_json::from_str(result.content[0].text()).expect("valid JSON");
         assert_eq!(v["replay_ok"], true);
+        assert_eq!(
+            v["risc0_ok"], false,
+            "replay-only success must not claim a ZK proof"
+        );
         assert_eq!(v["trace_hash"], trace.trace_hash.to_string());
         assert_eq!(v["spec"], exo_gatekeeper::CGR_TRACE_SPEC);
         assert!(v["step_count"].as_u64().unwrap() >= 3);
@@ -1657,18 +1738,67 @@ mod tests {
     }
 
     #[test]
-    fn execute_verify_cgr_proof_verifies_risc0_receipt() {
+    fn risc0_dev_mode_enabled_follows_risc0_reading() {
+        for value in ["1", "true", "TRUE", "yes", "Yes"] {
+            let env = |name: &str| (name == "RISC0_DEV_MODE").then(|| value.to_owned());
+            assert!(risc0_dev_mode_enabled(&env), "{value} enables dev mode");
+        }
+        for value in ["", "0", "false", "no", "off"] {
+            let env = |name: &str| (name == "RISC0_DEV_MODE").then(|| value.to_owned());
+            assert!(!risc0_dev_mode_enabled(&env), "{value:?} does not");
+        }
+        assert!(!risc0_dev_mode_enabled(&|_: &str| None));
+    }
+
+    /// With RISC0_DEV_MODE enabled, the receipt-bearing path is a structured
+    /// tool error before any receipt is decoded or verified (risc0-zkvm
+    /// would otherwise panic), and the replay-only path is unaffected.
+    #[test]
+    fn execute_verify_cgr_proof_refuses_receipts_under_risc0_dev_mode() {
+        let dev_mode = |name: &str| (name == "RISC0_DEV_MODE").then(|| "1".to_owned());
+        let (mut params, trace) = produced_cgr_replay_params();
+        let replay_only =
+            execute_verify_cgr_proof_with_env(&params, &NodeContext::empty(), &dev_mode);
+        assert!(!replay_only.is_error, "{}", replay_only.content[0].text());
+
+        params["envelope"] = serde_json::to_value(expected_cgr_envelope(&trace)).unwrap();
+        params["receipt_hex"] = json!("00");
+        let result = execute_verify_cgr_proof_with_env(&params, &NodeContext::empty(), &dev_mode);
+        assert!(result.is_error, "dev mode must refuse, never succeed");
+        let v: Value = serde_json::from_str(result.content[0].text()).expect("valid JSON");
+        assert_eq!(v["risc0_ok"], false);
+        assert_eq!(v["replay_ok"], true);
+        assert!(
+            v["error"].as_str().unwrap().contains("RISC0_DEV_MODE"),
+            "{v}"
+        );
+    }
+
+    const COMPOSITE_RECEIPT: &str = "cgr_identity_v3_1_composite_receipt.cbor";
+    const GROTH16_RECEIPT: &str = "cgr_identity_v3_1_groth16_receipt.cbor";
+    const V3_1_ENVELOPE: &str = "cgr_identity_v3_1_envelope.cbor";
+    const LEGACY_RECEIPT: &str = "cgr_identity_receipt.cbor";
+    const LEGACY_ENVELOPE: &str = "cgr_identity_envelope.cbor";
+
+    fn cgr_fixture(name: &str) -> Vec<u8> {
+        let path = format!(
+            "{}/../exo-cgr-prover/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(&path).unwrap_or_else(|err| panic!("missing CGR fixture {path}: {err}"))
+    }
+
+    fn cgr_envelope_fixture(name: &str) -> ProofEnvelope {
+        ciborium::from_reader(cgr_fixture(name).as_slice()).expect("decode envelope fixture")
+    }
+
+    /// Identity-reduction replay parameters (the statement the committed
+    /// fixtures prove) plus the given envelope and receipt bytes.
+    fn identity_proof_params(envelope: &ProofEnvelope, receipt: &[u8]) -> Value {
         let combinator = Combinator::Identity;
         let input = CombinatorInput::new().with("k", "v");
         let (_output, trace) = exo_gatekeeper::reduce_with_trace(&combinator, &input).unwrap();
-        let fixture_dir = format!("{}/../exo-cgr-prover/fixtures", env!("CARGO_MANIFEST_DIR"));
-        let receipt = std::fs::read(format!("{fixture_dir}/cgr_identity_receipt.cbor"))
-            .expect("CGR RISC Zero receipt fixture");
-        let envelope_bytes = std::fs::read(format!("{fixture_dir}/cgr_identity_envelope.cbor"))
-            .expect("CGR RISC Zero envelope fixture");
-        let envelope: ProofEnvelope =
-            ciborium::from_reader(envelope_bytes.as_slice()).expect("decode envelope");
-        let params = json!({
+        json!({
             "proof_hash": trace.trace_hash.to_string(),
             "invariants_checked": [],
             "verified_at_ms": 1_700_000_000_002_u64,
@@ -1677,12 +1807,244 @@ mod tests {
             "trace": trace,
             "envelope": envelope,
             "receipt_hex": hex::encode(receipt),
-        });
+        })
+    }
+
+    fn assert_cgr_tool_error(params: &Value, case: &str) -> String {
+        let result = execute_verify_cgr_proof(params, &NodeContext::empty());
+        let text = result.content[0].text().to_owned();
+        assert!(
+            result.is_error,
+            "{case}: must be a tool error, never success: {text}"
+        );
+        assert!(
+            !text.contains("\"risc0_ok\":true"),
+            "{case}: error must not report risc0_ok=true: {text}"
+        );
+        text
+    }
+
+    #[test]
+    fn execute_verify_cgr_proof_verifies_risc0_composite_receipt() {
+        let params = identity_proof_params(
+            &cgr_envelope_fixture(V3_1_ENVELOPE),
+            &cgr_fixture(COMPOSITE_RECEIPT),
+        );
         let result = execute_verify_cgr_proof(&params, &NodeContext::empty());
         assert!(!result.is_error, "{}", result.content[0].text());
         let v: Value = serde_json::from_str(result.content[0].text()).expect("valid JSON");
         assert_eq!(v["replay_ok"], true);
         assert_eq!(v["risc0_ok"], true);
+    }
+
+    #[test]
+    fn execute_verify_cgr_proof_verifies_risc0_groth16_receipt() {
+        let params = identity_proof_params(
+            &cgr_envelope_fixture(V3_1_ENVELOPE),
+            &cgr_fixture(GROTH16_RECEIPT),
+        );
+        let result = execute_verify_cgr_proof(&params, &NodeContext::empty());
+        assert!(!result.is_error, "{}", result.content[0].text());
+        let v: Value = serde_json::from_str(result.content[0].text()).expect("valid JSON");
+        assert_eq!(v["replay_ok"], true);
+        assert_eq!(v["risc0_ok"], true);
+    }
+
+    #[test]
+    fn execute_verify_cgr_proof_rejects_pre_upgrade_risc0_receipt() {
+        let legacy = cgr_fixture(LEGACY_RECEIPT);
+        // Under its own (pre-upgrade guest) envelope: the envelope no longer
+        // matches the trusted guest image id.
+        let text = assert_cgr_tool_error(
+            &identity_proof_params(&cgr_envelope_fixture(LEGACY_ENVELOPE), &legacy),
+            "legacy receipt + legacy envelope",
+        );
+        assert!(text.contains("envelope does not match"), "{text}");
+        // Under the current envelope: the receipt itself fails verification.
+        let text = assert_cgr_tool_error(
+            &identity_proof_params(&cgr_envelope_fixture(V3_1_ENVELOPE), &legacy),
+            "legacy receipt + current envelope",
+        );
+        assert!(
+            text.contains("RISC Zero receipt verification failed"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn execute_verify_cgr_proof_requires_receipt_and_envelope_together() {
+        let full = identity_proof_params(
+            &cgr_envelope_fixture(V3_1_ENVELOPE),
+            &cgr_fixture(GROTH16_RECEIPT),
+        );
+        for missing in ["receipt_hex", "envelope"] {
+            let mut params = full.clone();
+            params.as_object_mut().unwrap().remove(missing);
+            let text = assert_cgr_tool_error(&params, &format!("without {missing}"));
+            assert!(
+                text.contains("requires envelope and receipt_hex together"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn execute_verify_cgr_proof_rejects_development_receipt() {
+        let genuine: risc0_zkvm::Receipt =
+            ciborium::from_reader(cgr_fixture(COMPOSITE_RECEIPT).as_slice()).expect("decode");
+        let fake = risc0_zkvm::Receipt::new(
+            risc0_zkvm::InnerReceipt::Fake(risc0_zkvm::FakeReceipt::new(
+                genuine.claim().expect("claim"),
+            )),
+            genuine.journal.bytes.clone(),
+        );
+        let mut fake_bytes = Vec::new();
+        ciborium::into_writer(&fake, &mut fake_bytes).expect("encode");
+        let text = assert_cgr_tool_error(
+            &identity_proof_params(&cgr_envelope_fixture(V3_1_ENVELOPE), &fake_bytes),
+            "development receipt",
+        );
+        assert!(
+            text.contains("RISC Zero receipt verification failed"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn execute_verify_cgr_proof_rejects_malformed_receipts() {
+        let envelope = cgr_envelope_fixture(V3_1_ENVELOPE);
+        let groth16 = cgr_fixture(GROTH16_RECEIPT);
+        let truncated = identity_proof_params(&envelope, &groth16[..groth16.len() / 2]);
+        assert_cgr_tool_error(&truncated, "truncated receipt");
+        let garbage = identity_proof_params(&envelope, &[0xFF; 64]);
+        assert_cgr_tool_error(&garbage, "garbage receipt");
+        let mut not_hex = identity_proof_params(&envelope, &groth16);
+        not_hex["receipt_hex"] = json!("zz");
+        assert_cgr_tool_error(&not_hex, "non-hex receipt");
+        let mut empty = identity_proof_params(&envelope, &groth16);
+        empty["receipt_hex"] = json!("");
+        assert_cgr_tool_error(&empty, "empty receipt");
+        let mut bad_envelope = identity_proof_params(&envelope, &groth16);
+        bad_envelope["envelope"] = json!({"not": "an envelope"});
+        assert_cgr_tool_error(&bad_envelope, "malformed envelope");
+    }
+
+    /// A genuine receipt for one CGR statement must not verify another: the
+    /// Identity receipts are presented with a different replayed reduction.
+    #[test]
+    fn execute_verify_cgr_proof_rejects_receipt_for_another_cgr_statement() {
+        let (mut params, trace) = produced_cgr_replay_params();
+        for file in [COMPOSITE_RECEIPT, GROTH16_RECEIPT] {
+            let receipt = hex::encode(cgr_fixture(file));
+            // Context mismatch: the fixture envelope names the Identity trace.
+            params["envelope"] = json!(cgr_envelope_fixture(V3_1_ENVELOPE));
+            params["receipt_hex"] = json!(receipt);
+            let text = assert_cgr_tool_error(&params, &format!("{file}: Identity envelope"));
+            assert!(text.contains("envelope does not match"), "{text}");
+            // Journal mismatch: the derived envelope for this replay is
+            // well-formed, but the receipt's journal binds the Identity trace.
+            params["envelope"] = json!(expected_cgr_envelope(&trace));
+            let text = assert_cgr_tool_error(&params, &format!("{file}: journal"));
+            assert!(
+                text.contains("RISC Zero receipt verification failed"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn execute_verify_cgr_proof_rejects_invalid_replay_with_a_valid_receipt() {
+        let mut params = identity_proof_params(
+            &cgr_envelope_fixture(V3_1_ENVELOPE),
+            &cgr_fixture(GROTH16_RECEIPT),
+        );
+        params["input"] = json!(CombinatorInput::new().with("k", "forged"));
+        assert_cgr_tool_error(&params, "replay mismatch with a valid receipt");
+        let mut hash_only = identity_proof_params(
+            &cgr_envelope_fixture(V3_1_ENVELOPE),
+            &cgr_fixture(GROTH16_RECEIPT),
+        );
+        for field in ["combinator", "input", "trace"] {
+            hash_only.as_object_mut().unwrap().remove(field);
+        }
+        let text = assert_cgr_tool_error(&hash_only, "hash-only request with a receipt");
+        assert!(
+            text.contains("CGR proof verification is unavailable"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn expected_cgr_envelope_follows_the_cgr_contract() {
+        let (_params, trace) = produced_cgr_replay_params();
+        let envelope = expected_cgr_envelope(&trace);
+        assert_eq!(
+            envelope.statement_kind,
+            exo_proofs::envelope::ProofStatementKind::ExecutionReceipt
+        );
+        assert_eq!(
+            envelope.backend_id,
+            exo_proofs::envelope::BackendId::RiscZero
+        );
+        assert_eq!(envelope.version, 1);
+        assert_eq!(
+            envelope.public_inputs,
+            vec![
+                trace.combinator_hash.as_bytes().to_vec(),
+                trace.input_hash.as_bytes().to_vec(),
+                trace.output_hash.as_bytes().to_vec(),
+                trace.trace_hash.as_bytes().to_vec(),
+            ]
+        );
+        assert_eq!(envelope.commitment_roots, vec![trace.trace_hash]);
+        assert_eq!(
+            envelope.verifier_key_or_image_id,
+            CGR_GUEST_IMAGE_ID.to_vec()
+        );
+        assert_eq!(envelope.domain_separator, CGR_TRACE_SPEC.as_bytes());
+    }
+
+    /// Every field of a supplied envelope is checked against the envelope
+    /// derived from the replay; each single-field change is a tool error and
+    /// never replay-only success.
+    #[test]
+    fn execute_verify_cgr_proof_rejects_mismatched_envelope_fields() {
+        let (base, trace) = produced_cgr_replay_params();
+        let expected = expected_cgr_envelope(&trace);
+        let mut wrong_guest = expected.clone();
+        wrong_guest.verifier_key_or_image_id[0] ^= 1;
+        let mut wrong_domain = expected.clone();
+        wrong_domain.domain_separator = b"exo.cgr.reduction_trace.v0".to_vec();
+        let mut wrong_root = expected.clone();
+        wrong_root.commitment_roots = vec![Hash256([7u8; 32])];
+        let mut wrong_inputs = expected.clone();
+        wrong_inputs.public_inputs.swap(1, 2);
+        let mut wrong_version = expected.clone();
+        wrong_version.version = 2;
+        let mut wrong_kind = expected.clone();
+        wrong_kind.statement_kind = exo_proofs::envelope::ProofStatementKind::DagInclusion;
+        for (name, envelope) in [
+            ("guest image id", wrong_guest),
+            ("domain separator", wrong_domain),
+            ("commitment roots", wrong_root),
+            ("public input order", wrong_inputs),
+            ("version", wrong_version),
+            ("statement kind", wrong_kind),
+        ] {
+            let mut params = base.clone();
+            params["envelope"] = json!(envelope);
+            params["receipt_hex"] = json!("a0");
+            let result = execute_verify_cgr_proof(&params, &NodeContext::empty());
+            assert!(
+                result.is_error,
+                "{name}: mismatched envelope must be a tool error"
+            );
+            let text = result.content[0].text();
+            assert!(
+                text.contains("envelope does not match the CGR envelope derived"),
+                "{name}: {text}"
+            );
+        }
     }
 
     #[test]

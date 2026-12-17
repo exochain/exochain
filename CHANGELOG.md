@@ -38,6 +38,107 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Align first-party Rust, npm and Python package versions at 0.4.0 without
   upgrading third-party dependencies. This entry does not claim publication.
 
+### Added
+
+- Verify exported Allow and Deny receipts after validator rotation using
+  genuine RFC 3161 test evidence. The reviewer pack includes both examples,
+  separate trust inputs, digests and commands for offline verification. (#917)
+- Publish the per-variant receipt signing profile and independently reproducible
+  byte vectors. Existing signed bytes, signing domains and receipt IDs are
+  preserved. (#917)
+- Parse signed RFC 3161 accuracy and report nominal genTime and declared
+  accuracy. With declared accuracy, report a conservative millisecond upper
+  bound on when action evidence existed. When the token omits accuracy,
+  report the exact nominal genTime and indicate that the upper bound is
+  unknown. Missing TSA trust anchors have a distinct verification error. (#917)
+
+### Changed (breaking)
+
+- `VerifiedReceipt.trusted_time` is removed. It held the nominal TSA time
+  rounded down to milliseconds; use `tsa_gen_time` for the exact
+  GeneralizedTime text or the receipt's `created_at` for its millisecond value.
+- `VerifiedReceipt.subject_signed_at` becomes `subject_declared_time`.
+- The receipt and timestamp results expose `action_evidence_existed_by` as an
+  `Option<Timestamp>`. For evidence deadlines use this field and treat `None`
+  as an unknown upper bound. Do not use nominal genTime as an upper bound or
+  fall back to it when the bound is `None`.
+- `VerifiedReceipt.inclusion` uses the new public `InclusionVerification`
+  enum. Verified results also expose the stored decision, reason codes and TSA
+  timing metadata. Public result structs and the changed error and inclusion
+  enums are non-exhaustive.
+- `VerifyError::StaleTreeHead` becomes `CheckpointMismatch`. An exact match
+  includes the full signed head. Diagnosing rollback requires more evidence
+  than a mismatch.
+- The verifier CLI reports the chain ID, zero-based position, historical or
+  checkpoint-matched inclusion, authenticated outcome and reasons,
+  action-evidence upper bound status, nominal genTime, declared TSA accuracy and
+  subject-declared time.
+
+### Security
+
+- Adds a time-boxed exception for `RUSTSEC-2026-0620` (`curve25519-dalek`
+  `4.1.3` AVX-512 backend; no clean bump while `frost-ed25519` and
+  `frost-ristretto255` `3.0.0` pin the `4.x` line). Exception security owner
+  `tazmon95`; expires 2027-01-04, checked by `.cargo/audit-expiry.toml` with
+  hosted boundary steps in Gates 6 and 7. A scan fails closed on the locked
+  dalek instance and on nightly or backend selection in the patterns it lists;
+  other compiler and artifact checks stay manual. The disposition record is
+  `docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md`.
+  `RUSTSEC-2026-0626` stays enforced. This does not claim the advisory is fixed
+  or authorize publication (#928).
+- Upgrades the RISC Zero host verifier, CGR prover, methods build and zkVM
+  guest together to the patched 3.1.0 stack (`risc0-zkvm` `3.1.0`,
+  `risc0-build` `3.0.7`; circuits `4.1.0`; `risc0-zkp`, `risc0-binfmt` and
+  `risc0-groth16` `3.0.6`; `risc0-core` `3.0.2`; `risc0-zkvm-platform` and
+  `risc0-zkos-v1compat` `2.2.3`). The host verifier keeps default features
+  off and now also enables `disable-dev-mode`.
+  `tools/test_security_critical_dependencies_pinned.sh` (Gate 7) checks every
+  resolved RISC Zero copy in the root, guest, fixture generator, fuzz and
+  LiveSafe locks, fails if affected releases return, and fails on any resolved
+  `risc0-*` package that is not in its reviewed table. The standalone fixture
+  generator now has a committed lock, which the `RUSTSEC-2026-0620` assumption
+  scan requires.
+- `exochain_verify_cgr_proof` derives the expected CGR envelope from the
+  replayed trace and the reviewed guest image id (`exo_proofs::cgr_guest_image`)
+  and returns a tool error for any other envelope, a pre-upgrade or development
+  receipt, or a malformed receipt. A supplied proof that fails verification
+  never becomes replay-only success. Callers that require a ZK proof must
+  require `risc0_ok=true`. While `RISC0_DEV_MODE` is enabled in the node
+  environment, a receipt-bearing request is a tool error rather than reaching
+  RISC Zero's dev-mode panic; nodes must not set it.
+- Replaces the CGR receipt fixtures with real RISC Zero 3.1.0 Composite and
+  Groth16 receipts and a manifest (digests, lockfile digests, tool versions,
+  Groth16 setup `v2026-10-20.1` and prover image digest, guest image id, and
+  the verification key record: the locked verifier's Groth16 verifying-key
+  and verifier-parameters digests and the circuit versions). The generator
+  refuses tools other than `r0vm` and `cargo-risczero` 3.1.0 (checking and
+  proving with one resolved `r0vm`), tracked changes or untracked files
+  outside the fixtures directory, and a missing Groth16 prover image digest,
+  and records the source git tree, which survives commit re-signing. The pre-upgrade receipt is kept only
+  to prove it is rejected. `accepts_a_genuinely_valid_groth16_receipt` now
+  runs in CI. This does not change VCG-001's pending external review status.
+- The RISC Zero receipt decoder now requires the whole input to be exactly
+  one CBOR-encoded receipt, with no trailing bytes: any bytes after it are
+  refused with a deserialization error.
+- Known limitation: a Composite CGR receipt (about 317 KB, about 634 KB as
+  hex) exceeds the unchanged 65,536-byte MCP JSON-RPC message cap, so
+  Composite receipts are not deliverable to `exochain_verify_cgr_proof` over
+  MCP; tests pin that refusal. Groth16 receipts fit and verify end to end over
+  MCP. Raising the cap is a separate decision.
+- Locks `ark-crypto-primitives` `0.5.1` in the workspace lock, the CGR guest
+  lock and the CGR prover lock for `RUSTSEC-2026-0664` (`MultiPath::verify`
+  accepted Merkle multi-proofs in which only the first opening was valid;
+  patched in `^0.5.1`). The crate is transitive, via `ark-groth16` and
+  `risc0-groth16` from `risc0-zkvm` `3.1.0`; no Cargo.toml changes. The
+  audit ignore list is unchanged and no new exception is added. The guest lock
+  change rebuilds the CGR guest with image id
+  `99e5ac563b5dcb7ff1d8f473e1956c92a12b57ae794a925c665e86b24567c8ed`
+  (previously `c5df75ab0e6978a0f4531b5a23c8845b4860a0ae25139b38e6cf87f65e234112`), so
+  `CGR_GUEST_IMAGE_ID_WORDS` is updated and the Composite and Groth16 receipt
+  fixtures, the v3.1 envelope and the fixture manifest are regenerated together
+  from the rebuilt guest. The reviewed release SBOM corpus digest is refreshed
+  for the lock change.
+
 ## [0.3.1] - 2026-10-23
 
 Workspace, pins, locks, SDKs, WASM, LYNK, and protocol constants move from

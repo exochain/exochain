@@ -157,6 +157,10 @@ exacl = { version = "=0.12.0", default-features = false }
 exo-verify = { package = "exochain-verify", path = "../exo-verify", version = "=0.4.0", features = ["test-support"] }
 static_assertions = "=1.1.0"
 tempfile = "3"
+# Test-only: decode committed CGR receipts and build a development-mode
+# receipt to prove the handler rejects it. Same pin and verifier-only
+# features as exo-proofs' host verifier.
+risc0-zkvm = { version = "=3.1.0", default-features = false, features = ["std", "disable-dev-mode"] }
 
 [package.metadata.cargo-machete]
 # Pre-existing workspace deps used via re-exports or conditional compilation.

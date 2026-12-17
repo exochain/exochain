@@ -73,7 +73,7 @@ publish = true
 [workspace.dependencies]
 # Deterministic serialization
 serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.145"
+serde_json = "=1.0.157"
 ciborium = "=0.2.2"          # CBOR — canonical, deterministic
 
 # Cryptography

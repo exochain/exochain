@@ -27,6 +27,7 @@ elif [ "$#" -gt 0 ]; then
   exit 2
 fi
 
+bash tools/test_rustsec_0620_assumptions.sh
 audit_json=""
 tmp_dir=""
 if [ "$expiry_only" -eq 0 ]; then
@@ -80,6 +81,11 @@ TLD_LABEL_RE = re.compile(r"^(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]+)$")
 ADVISORY_ID_RE = re.compile(r'["\x27](RUSTSEC-\d{4}-\d{4}|GHSA-[A-Za-z0-9-]+)["\x27]')
 
 
+# Exceptions that must carry their written disposition record. Older exceptions
+# predate the field and keep it optional.
+REQUIRED_DISPOSITIONS = {
+    "RUSTSEC-2026-0620": "docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md",
+}
 def is_valid_tracking_url(url: object) -> bool:
     if not isinstance(url, str) or not url or any(ch.isspace() for ch in url):
         return False
@@ -155,6 +161,12 @@ def validate_expiry_policies(
 ) -> list[str]:
     errors: list[str] = []
 
+    for adv_id in sorted(REQUIRED_DISPOSITIONS):
+        if (adv_id in audit_ids or adv_id in deny_ids) and adv_id not in exceptions:
+            errors.append(
+                f"{adv_id} is ignored but has no rule in .cargo/audit-expiry.toml; "
+                "its exception must carry an expiry and a disposition record"
+            )
     for adv_id in sorted(collect_comment_declared_expiries(audit_text)):
         if adv_id not in exceptions:
             errors.append(
@@ -189,6 +201,27 @@ def validate_expiry_policies(
                 f"exception {advisory_id} must define a valid https:// tracking_issue URL, got {tracking!r}"
             )
 
+        disposition = meta.get("disposition")
+        required_disposition = REQUIRED_DISPOSITIONS.get(advisory_id)
+        if required_disposition is not None and disposition != required_disposition:
+            errors.append(
+                f"exception {advisory_id} must set disposition = {required_disposition!r}, "
+                f"got {disposition!r}"
+            )
+        if disposition is not None:
+            disposition_ok = (
+                isinstance(disposition, str)
+                and bool(disposition)
+                and not os.path.isabs(disposition)
+                and ".." not in disposition.split("/")
+                and os.path.isfile(disposition)
+                and os.path.getsize(disposition) > 0
+            )
+            if not disposition_ok:
+                errors.append(
+                    f"exception {advisory_id} disposition must name an existing non-empty "
+                    f"repository file, got {disposition!r}"
+                )
         raw_expires = meta.get("expires")
         if not isinstance(raw_expires, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_expires):
             errors.append(f"exception {advisory_id} has invalid expires format: {raw_expires!r}")
@@ -264,6 +297,71 @@ assert any("tracking_issue" in err for err in missing_tracking_errs), (
     f"self-test failed: missing tracking_issue must fail, got {missing_tracking_errs!r}"
 )
 
+missing_disposition_errs = validate_expiry_policies(
+    {"RUSTSEC-2026-0534"},
+    {"RUSTSEC-2026-0534"},
+    sample_deny_entries,
+    sample_audit,
+    sample_deny,
+    {
+        "RUSTSEC-2026-0534": {
+            "expires": "2027-01-31",
+            "tracking_issue": "https://github.com/exochain/exochain/issues/922",
+            "disposition": "docs/audit/does-not-exist.md",
+        }
+    },
+    datetime.date(2026, 11, 24),
+)
+assert any("disposition" in err for err in missing_disposition_errs), (
+    f"self-test failed: missing disposition file must fail, got {missing_disposition_errs!r}"
+)
+absent_disposition_errs = validate_expiry_policies(
+    {"RUSTSEC-2026-0620"},
+    {"RUSTSEC-2026-0620"},
+    [{"id": "RUSTSEC-2026-0620", "reason": "time-limited until 2027-01-04"}],
+    '[advisories]\nignore = [\n  # expires 2027-01-04\n  "RUSTSEC-2026-0620",\n]\n',
+    '[advisories]\nignore = [\n  # expires 2027-01-04\n  { id = "RUSTSEC-2026-0620", reason = "time-limited until 2027-01-04" },\n]\n',
+    {
+        "RUSTSEC-2026-0620": {
+            "expires": "2027-01-04",
+            "tracking_issue": "https://github.com/exochain/exochain/issues/928",
+        }
+    },
+    datetime.date(2026, 12, 4),
+)
+assert any("must set disposition" in err for err in absent_disposition_errs), (
+    f"self-test failed: 0620 without disposition must fail, got {absent_disposition_errs!r}"
+)
+present_disposition_errs = validate_expiry_policies(
+    {"RUSTSEC-2026-0534"},
+    {"RUSTSEC-2026-0534"},
+    sample_deny_entries,
+    sample_audit,
+    sample_deny,
+    {
+        "RUSTSEC-2026-0534": {
+            "expires": "2027-01-31",
+            "tracking_issue": "https://github.com/exochain/exochain/issues/922",
+            "disposition": "tools/test_audit_ignore_policy.sh",
+        }
+    },
+    datetime.date(2026, 11, 24),
+)
+assert not present_disposition_errs, (
+    f"self-test failed: an existing non-empty disposition file must pass, got {present_disposition_errs!r}"
+)
+unruled_errs = validate_expiry_policies(
+    {"RUSTSEC-2026-0620"},
+    {"RUSTSEC-2026-0620"},
+    [{"id": "RUSTSEC-2026-0620", "reason": "accepted"}],
+    '[advisories]\nignore = [\n  "RUSTSEC-2026-0620",\n]\n',
+    '[advisories]\nignore = [\n  { id = "RUSTSEC-2026-0620", reason = "accepted" },\n]\n',
+    {},
+    datetime.date(2026, 12, 4),
+)
+assert any("ignored but has no rule" in err for err in unruled_errs), (
+    f"self-test failed: an ignored 0620 without a rule must fail, got {unruled_errs!r}"
+)
 bad_tracking_errs = validate_expiry_policies(
     {"RUSTSEC-2026-0534"},
     {"RUSTSEC-2026-0534"},
