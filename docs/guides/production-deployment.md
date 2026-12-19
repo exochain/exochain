@@ -230,8 +230,18 @@ What the slim node does differently, and nothing else:
 - The economy storage tables (SQLite `economy_*`, Postgres
   `dagdb_node_economy_*` from the `exo-dag-db-postgres` migrations, which both
   selections run via `production-db`) are still created and
-  left untouched, so a data directory or database moves between default and
-  slim binaries without loss.
+  left untouched. On the Postgres DAG DB store that `exochain start` uses, a
+  live `default -> slim -> default` binary switch against the same database,
+  tenant, and namespace was exercised locally ([PR #932 switch
+  evidence](https://github.com/exochain/exochain/pull/932#issuecomment-7874939941)):
+  economy records and their anchor history written by the default node were
+  byte-identical over HTTP and in direct database snapshots after returning to
+  default, and core DAG records written while slim ran were preserved (a
+  separate local store-harness economy read on Postgres hit an unresolved
+  connection-pool timeout, distinct from the passing HTTP and database checks).
+  The SQLite backend (`SqliteDagStore::open`) is the legacy/test store and was
+  checked at the store level only, not as a live binary switch. Back up the
+  database and data directory before switching selections.
 
 The container images (`Dockerfile`, `deploy/Dockerfile.node`) still build the
 default selection; the slim selection is opt-in at build time.
