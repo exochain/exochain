@@ -434,21 +434,39 @@ fn economy_router_if_enabled(
     Ok(economy_router)
 }
 
-/// Slim trust-fabric build (#902): the economy/settlement layer is not
+/// Every build without the economy/settlement layer (#902): the layer is not
 /// compiled in. No `/api/v1/economy/*` route is registered — there is no stub
 /// handler and no fallback that fabricates quotes, settlements, or receipts —
 /// so those paths fall through to the router's ordinary 404 once past the
 /// bearer-auth layer. The surface reduction is logged at startup so operators
-/// can see which selection the binary was built with.
+/// can see which selection the binary was built with. Reaching this branch
+/// only proves that `economy` is off, so the production slim label is used
+/// only when `trust-fabric` is also selected; see [`economy_absent_startup_message`].
 #[cfg(not(feature = "economy"))]
 fn economy_router_if_enabled(
     _data_dir: &Path,
     _shared_store: &Arc<Mutex<store::SqliteDagStore>>,
 ) -> anyhow::Result<axum::Router> {
-    tracing::info!(
-        "Economy layer not compiled in (slim trust-fabric build: `economy` feature disabled) — /api/v1/economy/* is not served"
-    );
+    tracing::info!("{}", economy_absent_startup_message());
     Ok(axum::Router::new())
+}
+
+/// Startup line for the production slim trust-fabric selection (#902):
+/// `trust-fabric` on, `economy` off.
+#[cfg(all(feature = "trust-fabric", not(feature = "economy")))]
+const ECONOMY_ABSENT_STARTUP_MESSAGE: &str = "Economy layer not compiled in (slim trust-fabric build: `trust-fabric` feature enabled, `economy` feature disabled) — /api/v1/economy/* is not served";
+
+/// Startup line for any other selection without `economy`, such as the
+/// minimal development selection (`--no-default-features`). It reports only
+/// that `economy` and `trust-fabric` are absent and never uses the production
+/// slim label, because `not(economy)` alone does not identify a slim build.
+#[cfg(all(not(feature = "trust-fabric"), not(feature = "economy")))]
+const ECONOMY_ABSENT_STARTUP_MESSAGE: &str = "Economy layer not compiled in (`economy` feature disabled; `trust-fabric` feature not enabled, so this is a non-production selection) — /api/v1/economy/* is not served";
+
+/// Returns the startup line logged when the economy layer is not compiled in.
+#[cfg(not(feature = "economy"))]
+fn economy_absent_startup_message() -> &'static str {
+    ECONOMY_ABSENT_STARTUP_MESSAGE
 }
 
 fn count_metric_value(count: usize) -> u64 {
@@ -2720,6 +2738,72 @@ mod tests {
                 !gateway_logging.contains(forbidden),
                 "gateway DB initialization logs must not expose the database URL"
             );
+        }
+    }
+
+    /// #932 review: the production slim label must be reserved for the actual
+    /// `trust-fabric` selection. Run under default, slim
+    /// (`--no-default-features` --features trust-fabric) and minimal
+    /// (`--no-default-features`) to check each configuration.
+    #[test]
+    fn economy_absent_startup_label_is_reserved_for_slim_trust_fabric_selection() {
+        const PRODUCTION_SLIM_LABEL: &str = "slim trust-fabric build";
+        let manifest = include_str!("../Cargo.toml");
+        assert!(
+            manifest.contains("default = [\"trust-fabric\", \"economy\"]"),
+            "default selection is expected to enable both trust-fabric and economy"
+        );
+
+        if cfg!(feature = "economy") {
+            // Default (and any other economy-enabled) selection: the
+            // economy-absent startup branch is not compiled, and the
+            // economy-enabled branch must not carry the slim label.
+            assert!(
+                cfg!(feature = "trust-fabric"),
+                "economy-enabled default selection also enables trust-fabric"
+            );
+            let source = include_str!("main.rs");
+            let production = source.split("#[cfg(test)]").next().unwrap();
+            let economy_enabled = production
+                .split("#[cfg(feature = \"economy\")]\nfn economy_router_if_enabled(")
+                .nth(1)
+                .and_then(|section| section.split("#[cfg(not(feature = \"economy\"))]").next())
+                .expect("economy-enabled economy_router_if_enabled source present");
+            assert!(
+                economy_enabled.contains("Economy router ready"),
+                "economy-enabled startup must log that the economy router is ready"
+            );
+            assert!(
+                !economy_enabled.contains(PRODUCTION_SLIM_LABEL),
+                "economy-enabled startup must not present the build as slim"
+            );
+            return;
+        }
+
+        #[cfg(not(feature = "economy"))]
+        {
+            let message = super::economy_absent_startup_message();
+            assert!(
+                message.starts_with("Economy layer not compiled in"),
+                "startup line must report that the economy layer is absent: {message}"
+            );
+            if cfg!(feature = "trust-fabric") {
+                // Slim: `--no-default-features` --features trust-fabric.
+                assert!(
+                    message.contains(PRODUCTION_SLIM_LABEL),
+                    "slim trust-fabric selection must carry the production slim label: {message}"
+                );
+            } else {
+                // Minimal: `--no-default-features` (neither trust-fabric nor economy).
+                assert!(
+                    !message.contains(PRODUCTION_SLIM_LABEL),
+                    "minimal selection must not present itself as production slim: {message}"
+                );
+                assert!(
+                    message.contains("`trust-fabric` feature not enabled"),
+                    "minimal selection must report that trust-fabric is not enabled: {message}"
+                );
+            }
         }
     }
 }
