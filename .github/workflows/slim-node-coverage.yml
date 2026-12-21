@@ -1,0 +1,82 @@
+name: Slim node coverage report (#902)
+
+# Evidence-only report for #902: line coverage of the locked slim trust-fabric
+# exochain-node selection, measured on a hosted runner. This workflow is not a
+# constitutional gate, is not listed in "All Constitutional Gates", and does
+# not change Gate 3, which measures the default workspace with cargo-tarpaulin.
+#
+# It reproduces the local #902 measurement command:
+#   cargo llvm-cov --locked -p exochain-node --no-default-features \
+#     --features trust-fabric --json --output-path <json> -- --test-threads=1
+#
+# The uploaded artifact contains only a summary and a redacted JSON copy in
+# which two restricted source files are named by restricted row ID and git
+# blob ID, never by path. The raw llvm-cov JSON, which contains every path, is
+# not uploaded.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  slim-node-coverage:
+    name: "Slim node coverage report (#902, evidence only)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          # pull_request runs check out a merge commit by default; pin the PR head
+          # so the report names the commit under review.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+        with:
+          toolchain: 1.98.1
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae
+      - name: Free runner disk
+        run: |
+          df -h /
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/.ghcup
+      - name: Install cargo-llvm-cov
+        run: bash tools/ci_cargo_retry.sh cargo install cargo-llvm-cov --version 0.8.7 --locked
+      - name: Record source and toolchain
+        run: |
+          echo "HEAD $(git rev-parse HEAD)"
+          test -z "$(git status --porcelain)" && echo "clean checkout"
+          rustc --version --verbose
+          cargo llvm-cov --version
+      - name: Measure slim trust-fabric exochain-node coverage
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          mkdir -p "$RUNNER_TEMP/slim-cov"
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov --locked -p exochain-node --no-default-features --features trust-fabric \
+            --json --output-path "$RUNNER_TEMP/slim-cov/slim-node.json" -- --test-threads=1
+      - name: Summarize with restricted rows named by blob ID only
+        env:
+          REPORT_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          export REPORT_TOOLCHAIN="$(rustc --version)"
+          export REPORT_LLVM_COV="$(cargo llvm-cov --version)"
+          python3 tools/slim_node_coverage_report.py \
+            "$RUNNER_TEMP/slim-cov/slim-node.json" \
+            "$RUNNER_TEMP/slim-cov/report" \
+            "$(git rev-parse HEAD)"
+          cat "$RUNNER_TEMP/slim-cov/report/slim-node-coverage-summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload slim coverage report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: slim-node-coverage-${{ github.sha }}
+          path: ${{ runner.temp }}/slim-cov/report/
+          if-no-files-found: error
+          retention-days: 30

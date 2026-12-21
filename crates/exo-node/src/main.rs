@@ -2741,27 +2741,37 @@ mod tests {
         }
     }
 
-    /// #932 review: the production slim label must be reserved for the actual
-    /// `trust-fabric` selection. Run under default, slim
-    /// (`--no-default-features` --features trust-fabric) and minimal
-    /// (`--no-default-features`) to check each configuration.
+    /// #932 review: the default selection enables both `trust-fabric` and
+    /// `economy`. This manifest check is kept separate from the startup
+    /// behavior check below, so it holds for every feature selection and does
+    /// not constrain documented opt-ins such as
+    /// `--no-default-features --features economy`.
     #[test]
-    fn economy_absent_startup_label_is_reserved_for_slim_trust_fabric_selection() {
-        const PRODUCTION_SLIM_LABEL: &str = "slim trust-fabric build";
+    fn default_feature_selection_enables_trust_fabric_and_economy() {
         let manifest = include_str!("../Cargo.toml");
         assert!(
             manifest.contains("default = [\"trust-fabric\", \"economy\"]"),
             "default selection is expected to enable both trust-fabric and economy"
         );
+    }
+
+    /// #932 review: the production slim label must be reserved for the actual
+    /// `trust-fabric` selection without `economy`. Run under all four
+    /// documented selections: default, slim
+    /// (`--no-default-features --features trust-fabric`), minimal
+    /// (`--no-default-features`) and economy only
+    /// (`--no-default-features --features economy`). Only the slim
+    /// selection may carry the production slim label.
+    #[test]
+    fn economy_absent_startup_label_is_reserved_for_slim_trust_fabric_selection() {
+        const PRODUCTION_SLIM_LABEL: &str = "slim trust-fabric build";
 
         if cfg!(feature = "economy") {
-            // Default (and any other economy-enabled) selection: the
-            // economy-absent startup branch is not compiled, and the
-            // economy-enabled branch must not carry the slim label.
-            assert!(
-                cfg!(feature = "trust-fabric"),
-                "economy-enabled default selection also enables trust-fabric"
-            );
+            // Economy-enabled selection: the default, or the documented
+            // economy-only opt-in (`--no-default-features --features economy`).
+            // The economy-absent startup branch is not compiled, and the
+            // economy-enabled branch must not carry the slim label. Whether
+            // `trust-fabric` is also enabled does not matter here.
             let source = include_str!("main.rs");
             let production = source.split("#[cfg(test)]").next().unwrap();
             let economy_enabled = production
@@ -2777,37 +2787,35 @@ mod tests {
                 !economy_enabled.contains(PRODUCTION_SLIM_LABEL),
                 "economy-enabled startup must not present the build as slim"
             );
-            return;
-        }
-
-        #[cfg(not(feature = "economy"))]
-        {
-            let message = super::economy_absent_startup_message();
-            assert!(
-                message.starts_with("Economy layer not compiled in"),
-                "startup line must report that the economy layer is absent: {message}"
-            );
-            if cfg!(feature = "trust-fabric") {
-                // Slim: `--no-default-features` --features trust-fabric.
+        } else {
+            #[cfg(not(feature = "economy"))]
+            {
+                let message = super::economy_absent_startup_message();
                 assert!(
-                    message.contains(PRODUCTION_SLIM_LABEL),
-                    "slim trust-fabric selection must carry the production slim label: {message}"
+                    message.starts_with("Economy layer not compiled in"),
+                    "startup line must report that the economy layer is absent: {message}"
                 );
-            } else {
-                // Minimal: `--no-default-features` (neither trust-fabric nor economy).
-                assert!(
-                    !message.contains(PRODUCTION_SLIM_LABEL),
-                    "minimal selection must not present itself as production slim: {message}"
-                );
-                assert!(
-                    message.contains("`trust-fabric` feature not enabled"),
-                    "minimal selection must report that trust-fabric is not enabled: {message}"
-                );
+                if cfg!(feature = "trust-fabric") {
+                    // Slim: `--no-default-features --features trust-fabric`.
+                    assert!(
+                        message.contains(PRODUCTION_SLIM_LABEL),
+                        "slim trust-fabric selection must carry the production slim label: {message}"
+                    );
+                } else {
+                    // Minimal: `--no-default-features` (neither trust-fabric nor economy).
+                    assert!(
+                        !message.contains(PRODUCTION_SLIM_LABEL),
+                        "minimal selection must not present itself as production slim: {message}"
+                    );
+                    assert!(
+                        message.contains("`trust-fabric` feature not enabled"),
+                        "minimal selection must report that trust-fabric is not enabled: {message}"
+                    );
+                }
             }
         }
     }
 }
-
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod root_genesis_adapter_tests {
