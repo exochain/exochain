@@ -88,6 +88,7 @@ if no_scanner_out=$(PATH="$tmp_dir/empty-path" scan_gap_stubs "$tmp_dir/crates" 
 fi
 [[ "$no_scanner_out" == *"GAP stub scan did not complete (grep exit 127)"* ]] \
   || fail "scan did not name grep when it was missing: $no_scanner_out"
+echo "GAP stub scan cases passed: grep missing, root absent, stub found, clean root accepted"
 
 require_scan_roots "${gap_stub_scan_roots[@]}"
 matches="$(scan_gap_stubs "${gap_stub_scan_roots[@]}")"

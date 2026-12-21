@@ -132,6 +132,7 @@ if no_scanner_out=$(PATH="$stale_ref_fixture_dir/empty-path" \
 fi
 [[ "$no_scanner_out" == *"stale reference scan did not complete (grep exit 127)"* ]] \
   || fail "stale reference scan did not name grep when it was missing: $no_scanner_out"
+echo "stale reference scan cases passed: grep missing, root absent, stale reference found, clean root accepted"
 rm -rf "$stale_ref_fixture_dir"
 
 require_scan_roots "${stale_ref_scan_roots[@]}"

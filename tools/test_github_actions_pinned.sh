@@ -73,6 +73,7 @@ if no_scanner_out=$(PATH="$uses_fixture_dir/empty-path" uses_lines "$uses_fixtur
 fi
 [[ "$no_scanner_out" == *"action pin scan did not complete"*"(grep exit 127)"* ]] \
   || fail "action pin scan did not name grep when it was missing: $no_scanner_out"
+echo "action pin scan cases passed: grep missing, workflow file absent, uses line found, clean file accepted"
 rm -rf "$uses_fixture_dir"
 
 violations=()
