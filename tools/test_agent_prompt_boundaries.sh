@@ -159,15 +159,18 @@ overclaim_scan_commit() {
     || fail "overclaim scan cannot resolve the checked-out commit (git exit $status)"
 }
 
-# require_overclaim_roots <commit> <root...>
+# require_overclaim_roots <commit> <root...>: git ls-tree exits 0 and prints nothing
+# for a root that is not in the commit, so any other exit status means git could
+# not do the check and says nothing about the root.
 require_overclaim_roots() {
-  local commit="$1" root status
+  local commit="$1" root found status
   shift
   for root in "$@"; do
     status=0
-    git cat-file -e "$commit:$root" 2>/dev/null || status=$?
+    found=$(git ls-tree --full-tree --name-only "$commit" -- "$root") || status=$?
     ((status == 0)) \
-      || fail "expected scan root is missing from commit $commit: $root (git exit $status)"
+      || fail "cannot verify scan root in commit $commit: $root (git exit $status)"
+    [[ -n "$found" ]] || fail "expected scan root is missing from commit $commit: $root"
   done
 }
 
@@ -189,7 +192,7 @@ overclaim_lines() {
   if [[ -s "$diagnostics" ]]; then
     cat "$diagnostics" >&2
     rm -f "$diagnostics"
-    fail "overclaim scan: scanner printed a diagnostic (git grep exit $status)"
+    fail "overclaim scan did not complete: scanner printed a diagnostic (git grep exit $status)"
   fi
   case "$status" in
     0) ;;
@@ -205,7 +208,7 @@ overclaim_lines() {
   if [[ -s "$diagnostics" ]]; then
     cat "$diagnostics" >&2
     rm -f "$diagnostics"
-    fail "overclaim scan: subject filter printed a diagnostic (grep exit $subject_status)"
+    fail "overclaim subject filter did not complete: filter printed a diagnostic (grep exit $subject_status)"
   fi
   rm -f "$diagnostics"
   case "$subject_status" in
@@ -403,6 +406,7 @@ if ((${#missing_tool_gaps[@]} > 0)); then
   printf 'overclaim scan %s\n' "${missing_tool_gaps[@]}" >&2
   fail "overclaim scan did not report a missing scanner"
 fi
+echo "overclaim scan cases passed: git missing, grep missing, commit unreadable, root absent, scanner diagnostic, capture failure, overclaim found, clean root accepted"
 
 chmod 600 "$overclaim_repo/claims/claim.md"
 rm -rf "$overclaim_repo" "$overclaim_shim_dir"
