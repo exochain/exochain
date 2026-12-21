@@ -89,6 +89,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Credential delegation now treats a parent credential whose Unix-millisecond
+  `expires_at` cannot be proven against the deterministic genesis node clock
+  as expired, matching validation and authority-chain checks, instead of
+  accepting any Unix expiry as unexpired (#880).
 - Adds a time-boxed exception for `RUSTSEC-2026-0620` (`curve25519-dalek`
   `4.1.3` AVX-512 backend; no clean bump while `frost-ed25519` and
   `frost-ristretto255` `3.0.0` pin the `4.x` line). Exception security owner
