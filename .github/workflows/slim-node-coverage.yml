@@ -9,10 +9,15 @@ name: Slim node coverage report (#902)
 #   cargo llvm-cov --locked -p exochain-node --no-default-features \
 #     --features trust-fabric --json --output-path <json> -- --test-threads=1
 #
-# The uploaded artifact contains only a summary and a redacted JSON copy in
-# which two restricted source files are named by restricted row ID and git
-# blob ID, never by path. The raw llvm-cov JSON, which contains every path, is
-# not uploaded.
+# The uploaded artifact contains only a summary and a redacted JSON copy. Files
+# are named by opaque label and git blob ID, never by path. If a restricted
+# source file is not identified exactly once, or a git lookup fails, the
+# summarize step fails and nothing is published. The raw llvm-cov JSON, which
+# contains every path, is not uploaded.
+#
+# The artifact name and the report use the commit ID of the measured checkout.
+# On pull_request runs github.sha is a synthetic merge commit that is not
+# measured; the report records it separately.
 
 on:
   push:
@@ -46,11 +51,21 @@ jobs:
             /usr/share/dotnet \
             /opt/ghc \
             /usr/local/.ghcup
+      - name: Test the report redaction
+        run: python3 -B tools/test_slim_node_coverage_report.py
       - name: Install cargo-llvm-cov
         run: bash tools/ci_cargo_retry.sh cargo install cargo-llvm-cov --version 0.8.7 --locked
       - name: Record source and toolchain
+        id: source
+        env:
+          MERGE_COMMIT: ${{ github.event_name == 'pull_request' && github.sha || '' }}
         run: |
-          echo "HEAD $(git rev-parse HEAD)"
+          measured_commit="$(git rev-parse HEAD)"
+          echo "commit=$measured_commit" >> "$GITHUB_OUTPUT"
+          echo "measured HEAD $measured_commit"
+          if [ -n "$MERGE_COMMIT" ]; then
+            echo "pull request merge commit (not measured) $MERGE_COMMIT"
+          fi
           test -z "$(git status --porcelain)" && echo "clean checkout"
           rustc --version --verbose
           cargo llvm-cov --version
@@ -62,21 +77,23 @@ jobs:
           cargo llvm-cov clean --workspace
           cargo llvm-cov --locked -p exochain-node --no-default-features --features trust-fabric \
             --json --output-path "$RUNNER_TEMP/slim-cov/slim-node.json" -- --test-threads=1
-      - name: Summarize with restricted rows named by blob ID only
+      - name: Summarize with opaque file labels
         env:
           REPORT_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPORT_MERGE_COMMIT: ${{ github.event_name == 'pull_request' && github.sha || '' }}
+          MEASURED_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           export REPORT_TOOLCHAIN="$(rustc --version)"
           export REPORT_LLVM_COV="$(cargo llvm-cov --version)"
           python3 tools/slim_node_coverage_report.py \
             "$RUNNER_TEMP/slim-cov/slim-node.json" \
             "$RUNNER_TEMP/slim-cov/report" \
-            "$(git rev-parse HEAD)"
+            "$MEASURED_COMMIT"
           cat "$RUNNER_TEMP/slim-cov/report/slim-node-coverage-summary.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload slim coverage report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: slim-node-coverage-${{ github.sha }}
+          name: slim-node-coverage-${{ steps.source.outputs.commit }}
           path: ${{ runner.temp }}/slim-cov/report/
           if-no-files-found: error
           retention-days: 30

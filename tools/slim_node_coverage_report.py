@@ -27,22 +27,43 @@ llvm-cov summary.lines (covered/count). The scoped figure excludes the
 crates/exo-node files listed in tarpaulin.toml exclude-files, the same scope
 as the local #902 measurement.
 
-Two exochain-node source files are reported only by restricted row ID and git
-blob ID, never by path, in both outputs. They are recognized by blob ID, so the
-report stays stable if a file is renamed. Every other file is listed by its
-repository path.
+No source path is ever published. Every file gets an opaque label ("node file
+NNN", numbered in git blob ID order) next to its git blob ID. Two restricted
+files are recognized by blob ID and carry a restricted row ID and note instead.
+
+The reporter fails closed. It exits 1, leaves no report in the output
+directory, and prints a diagnostic without any path when:
+
+- a restricted blob ID is not matched by exactly one measured file (the file
+  was changed, is missing, or is duplicated);
+- the git blob lookup fails for any measured exochain-node file;
+- crates/exo-node has uncommitted changes, so HEAD blob IDs would not describe
+  the measured sources;
+- the given commit ID is not the full HEAD commit ID of the checkout; or
+- anything else goes wrong while reading the input or writing the report.
+
+After an intended edit to a restricted file, update its key in RESTRICTED_ROWS
+in the same change.
+
+Environment (all optional): REPORT_TOOLCHAIN, REPORT_LLVM_COV, REPORT_RUN_URL,
+and REPORT_MERGE_COMMIT, the synthetic pull_request merge commit, which is
+recorded separately from the measured commit.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 NODE_PREFIX = "crates/exo-node/"
+SUMMARY_NAME = "slim-node-coverage-summary.md"
+REDACTED_NAME = "slim-node-coverage-redacted.json"
+OBJECT_ID = re.compile(r"[0-9a-f]{40}")
 
 # Restricted rows from the #902 audit handoff, keyed by git blob ID.
 RESTRICTED_ROWS = {
@@ -59,6 +80,20 @@ RESTRICTED_ROWS = {
 }
 
 
+class ReportWithheld(Exception):
+    """Publication is unsafe. The message is printed, so it must not hold a path."""
+
+
+def git(root: Path, *args: str) -> str:
+    """Run git and return stdout. Its stderr is dropped because it can name paths."""
+    result = subprocess.run(
+        ["git", *args], cwd=root, check=False, capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        raise ReportWithheld("a git lookup failed")
+    return result.stdout.strip()
+
+
 def repo_relative(filename: str, root: Path) -> str:
     path = Path(filename)
     try:
@@ -70,36 +105,40 @@ def repo_relative(filename: str, root: Path) -> str:
 
 
 def blob_id(root: Path, rel: str) -> str:
-    result = subprocess.run(
-        ["git", "rev-parse", "HEAD:" + rel],
-        cwd=root,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.strip() if result.returncode == 0 else ""
+    blob = git(root, "rev-parse", "HEAD:" + rel)
+    if not OBJECT_ID.fullmatch(blob):
+        raise ReportWithheld("a git lookup returned no blob ID")
+    return blob
+
+
+def require_restricted_once(blobs: list[str]) -> None:
+    problems = [
+        f"{label} matched {blobs.count(blob)} measured files"
+        for blob, (label, _) in RESTRICTED_ROWS.items()
+        if blobs.count(blob) != 1
+    ]
+    if problems:
+        raise ReportWithheld("; ".join(problems) + "; expected exactly 1 each")
 
 
 def pct(covered: int, count: int) -> str:
     return f"{(100.0 * covered / count):.2f}%" if count else "n/a"
 
 
-def main() -> int:
-    if len(sys.argv) != 4:
-        print(
-            "usage: slim_node_coverage_report.py <llvm-cov.json> <out-dir> <commit-sha>",
-            file=sys.stderr,
-        )
-        return 2
-    json_path, out_dir, commit = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-    root = Path(
-        subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-    ).resolve()
+def remove_outputs(out_dir: Path) -> None:
+    for name in (SUMMARY_NAME, REDACTED_NAME):
+        (out_dir / name).unlink(missing_ok=True)
+
+
+def publish(json_path: Path, out_dir: Path, commit: str) -> None:
+    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve()
+    if commit != git(root, "rev-parse", "HEAD"):
+        raise ReportWithheld("the given commit ID is not the full HEAD commit ID")
+    if git(root, "status", "--porcelain", "--", NODE_PREFIX):
+        raise ReportWithheld("crates/exo-node has uncommitted changes")
+    merge_commit = os.environ.get("REPORT_MERGE_COMMIT", "")
+    if merge_commit and not OBJECT_ID.fullmatch(merge_commit):
+        raise ReportWithheld("REPORT_MERGE_COMMIT is not a full commit ID")
 
     exclude = tomllib.loads((root / "tarpaulin.toml").read_text())["default"]["exclude-files"]
     node_excluded = {p for p in exclude if p.startswith(NODE_PREFIX)}
@@ -115,9 +154,8 @@ def main() -> int:
         restricted = RESTRICTED_ROWS.get(blob)
         rows.append(
             {
-                "path": rel,
                 "blob": blob,
-                "label": restricted[0] if restricted else rel,
+                "label": restricted[0] if restricted else "",
                 "note": restricted[1] if restricted else "",
                 "restricted": restricted is not None,
                 "excluded": rel in node_excluded,
@@ -125,7 +163,12 @@ def main() -> int:
                 "count": lines["count"],
             }
         )
-    rows.sort(key=lambda r: (r["restricted"], r["label"]))
+    require_restricted_once([r["blob"] for r in rows])
+    # Blob order, not path order, so the numbering says nothing about names.
+    rows.sort(key=lambda r: (r["restricted"], r["label"], r["blob"]))
+    for number, row in enumerate(rows, start=1):
+        if not row["restricted"]:
+            row["label"] = f"node file {number:03d}"
 
     def total(selected):
         return (
@@ -145,7 +188,9 @@ def main() -> int:
     md = []
     md.append("# #902 hosted slim exochain-node coverage report")
     md.append("")
-    md.append("- Commit: BT" + commit + "BT")
+    md.append("- Measured commit: BT" + commit + "BT")
+    if merge_commit:
+        md.append("- Pull request merge commit (not measured): BT" + merge_commit + "BT")
     md.append(
         "- Selection: locked slim trust-fabric "
         "(BT-p exochain-node --no-default-features --features trust-fabricBT, BT--lockedBT)"
@@ -170,7 +215,7 @@ def main() -> int:
         f"| exochain-node files excluded by BTtarpaulin.tomlBT | {ex_cov}/{ex_cnt} | {pct(ex_cov, ex_cnt)} |"
     )
     md.append("")
-    md.append("Restricted rows found by blob ID: " + (", ".join(found) if found else "none") + ".")
+    md.append("Restricted rows found by blob ID: " + ", ".join(found) + ".")
     md.append("")
     md.append("| File | Git blob | Covered / counted | Percent | In scoped total | Note |")
     md.append("|---|---|---|---|---|---|")
@@ -180,11 +225,9 @@ def main() -> int:
             f"{pct(r['covered'], r['count'])} | {'no' if r['excluded'] else 'yes'} | {r['note']} |"
         )
     md.append("")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "slim-node-coverage-summary.md").write_text("\n".join(md).replace("BT", chr(96)))
-
     redacted = {
         "commit": commit,
+        "merge_commit": merge_commit or None,
         "selection": "cargo llvm-cov --locked -p exochain-node --no-default-features --features trust-fabric",
         "scoped": {"covered": sc_cov, "count": sc_cnt},
         "all_node": {"covered": all_cov, "count": all_cnt},
@@ -200,10 +243,38 @@ def main() -> int:
             for r in rows
         ],
     }
-    (out_dir / "slim-node-coverage-redacted.json").write_text(json.dumps(redacted, indent=2) + "\n")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / SUMMARY_NAME).write_text("\n".join(md).replace("BT", chr(96)))
+    (out_dir / REDACTED_NAME).write_text(json.dumps(redacted, indent=2) + "\n")
 
     print(f"scoped slim exochain-node: {sc_cov}/{sc_cnt} = {pct(sc_cov, sc_cnt)}")
-    print("restricted rows found: " + (", ".join(found) if found else "none"))
+    print("restricted rows found: " + ", ".join(found))
+
+
+def main() -> int:
+    if len(sys.argv) != 4:
+        print(
+            "usage: slim_node_coverage_report.py <llvm-cov.json> <out-dir> <commit-sha>",
+            file=sys.stderr,
+        )
+        return 2
+    json_path, out_dir, commit = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+    try:
+        # A report left by an earlier run must not outlive a withheld one.
+        remove_outputs(out_dir)
+        publish(json_path, out_dir, commit)
+    except Exception as error:  # noqa: BLE001 - a traceback could print a path
+        reason = (
+            str(error)
+            if isinstance(error, ReportWithheld)
+            else f"unexpected {type(error).__name__}"
+        )
+        print(f"coverage report withheld: {reason}", file=sys.stderr)
+        try:
+            remove_outputs(out_dir)
+        except OSError:
+            print("could not remove a partial report", file=sys.stderr)
+        return 1
     return 0
 
 
