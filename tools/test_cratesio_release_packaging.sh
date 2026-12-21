@@ -346,15 +346,18 @@ selector_scan_commit() {
     || fail "selector scan cannot resolve the checked-out commit (git exit $status)"
 }
 
-# require_selector_roots <commit> <root...>
+# require_selector_roots <commit> <root...>: git ls-tree exits 0 and prints nothing
+# for a root that is not in the commit, so any other exit status means git could
+# not do the check and says nothing about the root.
 require_selector_roots() {
-  local commit="$1" root status
+  local commit="$1" root found status
   shift
   for root in "$@"; do
     status=0
-    git cat-file -e "$commit:$root" 2>/dev/null || status=$?
+    found=$(git ls-tree --full-tree --name-only "$commit" -- "$root") || status=$?
     ((status == 0)) \
-      || fail "expected scan root is missing from commit $commit: $root (git exit $status)"
+      || fail "cannot verify scan root in commit $commit: $root (git exit $status)"
+    [[ -n "$found" ]] || fail "expected scan root is missing from commit $commit: $root"
   done
 }
 
@@ -375,7 +378,7 @@ selector_matches() {
   if [ -s "$diagnostics" ]; then
     cat "$diagnostics" >&2
     rm -f "$diagnostics"
-    fail "$name: scanner printed a diagnostic (git grep exit $status)"
+    fail "$name: scan did not complete: scanner printed a diagnostic (git grep exit $status)"
   fi
   rm -f "$diagnostics"
   case "$status" in
@@ -560,6 +563,7 @@ if ((${#no_git_gaps[@]} > 0)); then
   printf 'selector scan %s\n' "${no_git_gaps[@]}" >&2
   fail "selector scan did not report a missing git"
 fi
+printf '%s\n' "selector scan cases passed: git missing, commit unreadable, root absent, scanner diagnostic, capture failure, stale selector found, clean root accepted"
 
 selector_commit=$(selector_scan_commit)
 require_selector_roots "$selector_commit" "${selector_scan_roots[@]}"
