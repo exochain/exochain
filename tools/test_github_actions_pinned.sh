@@ -56,9 +56,15 @@ uses_fixture_dir=$(mktemp -d)
 printf '%s\n' "      - uses: example/action@v1" >"$uses_fixture_dir/workflow.yml"
 [[ -n "$(uses_lines "$uses_fixture_dir/workflow.yml")" ]] \
   || fail "action pin scan did not catch its fixture"
-if (uses_lines "$uses_fixture_dir/missing.yml") >/dev/null 2>&1; then
+if missing_out=$(uses_lines "$uses_fixture_dir/missing.yml" 2>&1); then
   fail "action pin scan did not fail on a missing workflow file"
 fi
+[[ "$missing_out" == *"action pin scan did not complete for $uses_fixture_dir/missing.yml (grep exit 2)"* ]] \
+  || fail "action pin scan did not name the missing workflow file: $missing_out"
+printf '%s\n' "name: no actions here" >"$uses_fixture_dir/clean.yml"
+clean_out=$(uses_lines "$uses_fixture_dir/clean.yml") \
+  || fail "action pin scan failed on a workflow file with no uses lines"
+[[ -z "$clean_out" ]] || fail "action pin scan matched a workflow file with no uses lines: $clean_out"
 # It must also fail when grep is not installed. Run it with a PATH that holds no
 # programs and require exit status 127 in the scan's own message.
 mkdir "$uses_fixture_dir/empty-path"

@@ -68,11 +68,17 @@ if (scan_gap_stubs "$tmp_dir/crates" "$tmp_dir/missing-root") >/dev/null 2>&1; t
   fail "scan did not fail when grep could not read a root"
 fi
 
-if (require_scan_roots "$tmp_dir/crates" "$tmp_dir/missing-root") 2>/dev/null; then
+if root_out=$(require_scan_roots "$tmp_dir/crates" "$tmp_dir/missing-root" 2>&1); then
   fail "scan root check did not reject a missing root"
 fi
+[[ "$root_out" == *"expected scan root is missing: $tmp_dir/missing-root"* ]] \
+  || fail "scan root check did not name the missing root: $root_out"
 (require_scan_roots "$tmp_dir/crates" "$tmp_dir/packages" "$tmp_dir/web/src") \
   || fail "scan root check rejected roots that exist"
+mkdir "$tmp_dir/clean"
+printf '%s\n' '// no gap markers here' > "$tmp_dir/clean/lib.rs"
+clean_out=$(scan_gap_stubs "$tmp_dir/clean") || fail "scan failed on a clean root"
+[ -z "$clean_out" ] || fail "scan matched a clean root: $clean_out"
 
 # The scan must fail when grep is not installed. Run it with a PATH that holds
 # no programs and require exit status 127 in the scan's own message.

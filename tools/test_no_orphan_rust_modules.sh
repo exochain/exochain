@@ -117,9 +117,12 @@ printf '%s\n' "See exo-fixture/src/removed.rs for details." >"$stale_ref_fixture
 if (stale_ref_hits "exo-fixture/src/removed.rs" "$stale_ref_fixture_dir/missing-root") >/dev/null 2>&1; then
   fail "stale reference scan did not fail when grep could not read a root"
 fi
-if (require_scan_roots "$stale_ref_fixture_dir" "$stale_ref_fixture_dir/missing-root") 2>/dev/null; then
+if root_out=$(require_scan_roots "$stale_ref_fixture_dir" "$stale_ref_fixture_dir/missing-root" 2>&1); then
   fail "scan root check did not reject a missing root"
 fi
+[[ "$root_out" == *"expected scan root is missing: $stale_ref_fixture_dir/missing-root"* ]] \
+  || fail "scan root check did not name the missing root: $root_out"
+(require_scan_roots "$stale_ref_fixture_dir") || fail "scan root check rejected a root that exists"
 # It must also fail when grep is not installed. Run it with a PATH that holds no
 # programs and require exit status 127 in the scan's own message.
 mkdir "$stale_ref_fixture_dir/empty-path"
