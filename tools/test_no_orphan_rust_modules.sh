@@ -112,8 +112,15 @@ stale_ref_fixture_dir=$(mktemp -d)
 printf '%s\n' "See exo-fixture/src/removed.rs for details." >"$stale_ref_fixture_dir/doc.md"
 [ -n "$(stale_ref_hits "exo-fixture/src/removed.rs" "$stale_ref_fixture_dir")" ] \
   || fail "stale reference scan did not catch its fixture"
-[ -z "$(stale_ref_hits "exo-fixture/src/absent.rs" "$stale_ref_fixture_dir")" ] \
-  || fail "stale reference scan matched an absent reference"
+# require_clean_scan <reference> <root...>: the scan must complete and print
+# nothing. Testing only for empty output would also accept a scan that failed,
+# because its diagnostic goes to stderr.
+require_clean_scan() {
+  local out
+  out=$(stale_ref_hits "$@") || fail "stale reference scan did not complete on a clean root"
+  [ -z "$out" ] || fail "stale reference scan matched an absent reference: $out"
+}
+require_clean_scan "exo-fixture/src/absent.rs" "$stale_ref_fixture_dir"
 if (stale_ref_hits "exo-fixture/src/removed.rs" "$stale_ref_fixture_dir/missing-root") >/dev/null 2>&1; then
   fail "stale reference scan did not fail when grep could not read a root"
 fi
@@ -132,7 +139,12 @@ if no_scanner_out=$(PATH="$stale_ref_fixture_dir/empty-path" \
 fi
 [[ "$no_scanner_out" == *"stale reference scan did not complete (grep exit 127)"* ]] \
   || fail "stale reference scan did not name grep when it was missing: $no_scanner_out"
-echo "stale reference scan cases passed: grep missing, root absent, stale reference found, clean root accepted"
+# A scan that fails with nothing on stdout must not pass as a clean root.
+if (PATH="$stale_ref_fixture_dir/empty-path" \
+  require_clean_scan "exo-fixture/src/absent.rs" "$stale_ref_fixture_dir/doc.md") 2>/dev/null; then
+  fail "clean-root check accepted a scan that did not complete"
+fi
+echo "stale reference scan cases passed: grep missing, root absent, stale reference found, clean root accepted, failed scan not taken as clean"
 rm -rf "$stale_ref_fixture_dir"
 
 require_scan_roots "${stale_ref_scan_roots[@]}"
