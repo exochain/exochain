@@ -5487,10 +5487,11 @@ fn register_delegated_child(
         )));
     }
     if let Some(expires_at) = parent.expires_at
-        && expires_at <= now
+        && expires_at.is_expired(&now)
     {
         return Err(delegation_rejected(format!(
-            "parent credential {parent_id} is expired"
+            "parent credential {parent_id} is expired or its Unix expiry cannot be \
+             proven against the node clock"
         )));
     }
     if child.parent_avc_id != Some(parent_id) {
@@ -8035,6 +8036,106 @@ mod tests {
         let registry = state.registry.lock().unwrap();
         assert!(registry.get_credential(&child_id).is_none());
         assert!(registry.get_credential(&parent_id).is_some());
+    }
+
+    fn delegating_parent_expiring_at(expires_at: Timestamp) -> AutonomousVolitionCredential {
+        let mut draft = baseline_draft();
+        draft.created_at = Timestamp::new(999_999, 0);
+        draft.expires_at = Some(expires_at);
+        draft.delegated_intent.delegation_allowed = true;
+        draft.delegated_intent.autonomy_level = AutonomyLevel::ExecuteWithinBounds;
+        draft.constraints.max_delegation_depth = 1;
+        let kp = issuer_keypair();
+        issue_avc(draft, |bytes| kp.sign(bytes)).unwrap()
+    }
+
+    fn delegate_at(parent_expiry: Timestamp, now: Timestamp) -> Result<Hash256, ApiError> {
+        let parent = delegating_parent_expiring_at(parent_expiry);
+        let parent_id = parent.id().unwrap();
+        let child = delegated_child(&parent, AutonomyLevel::Draft, vec![Permission::Read]);
+        let child_id = child.id().unwrap();
+        let mut registry = InMemoryAvcRegistry::new();
+        registry.put_public_key(Did::new("did:exo:issuer").unwrap(), issuer_keypair().public);
+        registry.put_credential(parent).unwrap();
+        let result = register_delegated_child(&mut registry, parent_id, child, now);
+        if result.is_ok() {
+            assert!(registry.get_credential(&child_id).is_some());
+            assert_eq!(registry.credential_count(), 2);
+        } else {
+            assert!(registry.get_credential(&child_id).is_none());
+            assert_eq!(registry.credential_count(), 1);
+        }
+        result
+    }
+
+    #[test]
+    fn delegated_child_registration_expiry_boundary_follows_hlc_order() {
+        // Before expiry: parent expiry strictly after now is accepted.
+        let result = delegate_at(Timestamp::new(1_500_000, 0), Timestamp::new(1_499_999, 9));
+        assert!(result.is_ok(), "expiry after now must delegate: {result:?}");
+
+        // Same physical millisecond, parent logical counter above now: accepted.
+        let result = delegate_at(Timestamp::new(1_500_000, 1), Timestamp::new(1_500_000, 0));
+        assert!(
+            result.is_ok(),
+            "expiry with a higher logical counter in the same millisecond must delegate: {result:?}"
+        );
+
+        // Equal timestamp (same physical millisecond and logical counter): rejected.
+        let result = delegate_at(Timestamp::new(1_500_000, 3), Timestamp::new(1_500_000, 3));
+        assert_eq!(
+            result.as_ref().err().map(|error| error.0),
+            Some(StatusCode::BAD_REQUEST),
+            "expiry equal to now must be rejected: {result:?}"
+        );
+
+        // Same physical millisecond, parent logical counter below now: rejected.
+        let result = delegate_at(Timestamp::new(1_500_000, 0), Timestamp::new(1_500_000, 1));
+        assert_eq!(
+            result.as_ref().err().map(|error| error.0),
+            Some(StatusCode::BAD_REQUEST),
+            "expiry with a lower logical counter in the same millisecond must be rejected: {result:?}"
+        );
+
+        // After expiry: parent expiry strictly before now is rejected.
+        let result = delegate_at(Timestamp::new(1_500_000, 0), Timestamp::new(1_500_001, 0));
+        assert_eq!(
+            result.as_ref().err().map(|error| error.0),
+            Some(StatusCode::BAD_REQUEST),
+            "expiry before now must be rejected: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn delegate_rejects_unix_expiry_parent_under_the_default_genesis_clock() {
+        // The default node receipt clock reports the deterministic genesis
+        // physical time. A real Unix-millisecond parent expiry (past or future)
+        // cannot be proven unexpired against that clock, so delegation must
+        // fail closed instead of treating any expiry above 1_000_000 as unexpired.
+        for unix_expiry_ms in [1_577_836_800_000_u64, 4_102_444_800_000_u64] {
+            let state = fresh_state();
+            let parent = delegating_parent_expiring_at(Timestamp::new(unix_expiry_ms, 0));
+            let parent_id = parent.id().unwrap();
+            let child = delegated_child(&parent, AutonomyLevel::Draft, vec![Permission::Read]);
+            let child_id = child.id().unwrap();
+            state
+                .registry
+                .lock()
+                .unwrap()
+                .put_credential(parent)
+                .unwrap();
+
+            let response = post_delegate(&state, &parent_id, child).await;
+
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "Unix parent expiry {unix_expiry_ms} must not delegate under the genesis clock"
+            );
+            let registry = state.registry.lock().unwrap();
+            assert!(registry.get_credential(&child_id).is_none());
+            assert_eq!(registry.credential_count(), 1);
+        }
     }
 
     #[tokio::test]
