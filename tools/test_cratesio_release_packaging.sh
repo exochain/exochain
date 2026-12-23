@@ -340,17 +340,24 @@ selector_scan_roots=(.github tools crates Dockerfile deploy)
 # repository and pass the result to the root check and to every scan, so they
 # all read the same tree.
 selector_scan_commit() {
-  git rev-parse --verify --quiet 'HEAD^{commit}' \
-    || fail "selector scan cannot resolve the checked-out commit"
+  local status=0
+  git rev-parse --verify --quiet 'HEAD^{commit}' || status=$?
+  ((status == 0)) \
+    || fail "selector scan cannot resolve the checked-out commit (git exit $status)"
 }
 
-# require_selector_roots <commit> <root...>
+# require_selector_roots <commit> <root...>: git ls-tree exits 0 and prints nothing
+# for a root that is not in the commit, so any other exit status means git could
+# not do the check and says nothing about the root.
 require_selector_roots() {
-  local commit="$1" root
+  local commit="$1" root found status
   shift
   for root in "$@"; do
-    git cat-file -e "$commit:$root" 2>/dev/null \
-      || fail "expected scan root is missing from commit $commit: $root"
+    status=0
+    found=$(git ls-tree --full-tree --name-only "$commit" -- "$root") || status=$?
+    ((status == 0)) \
+      || fail "cannot verify scan root in commit $commit: $root (git exit $status)"
+    [[ -n "$found" ]] || fail "expected scan root is missing from commit $commit: $root"
   done
 }
 
@@ -371,7 +378,7 @@ selector_matches() {
   if [ -s "$diagnostics" ]; then
     cat "$diagnostics" >&2
     rm -f "$diagnostics"
-    fail "$name: scanner printed a diagnostic (git grep exit $status)"
+    fail "$name: scan did not complete: scanner printed a diagnostic (git grep exit $status)"
   fi
   rm -f "$diagnostics"
   case "$status" in
@@ -498,12 +505,65 @@ fi
 
 (cd "$selector_repo" && require_selector_roots "$selector_repo_commit" stale current) \
   || fail "selector scan root check rejected committed roots"
-if (cd "$selector_repo" && require_selector_roots "$selector_repo_commit" stale untracked) 2>/dev/null; then
+if selector_out=$(cd "$selector_repo" \
+  && require_selector_roots "$selector_repo_commit" stale untracked 2>&1); then
   fail "selector scan root check accepted a root that is not in the committed tree"
 fi
-if (cd "$selector_repo" && require_selector_roots "$selector_repo_commit" stale missing-root) 2>/dev/null; then
+[[ "$selector_out" == *"expected scan root is missing from commit $selector_repo_commit: untracked"* ]] \
+  || fail "selector scan root check did not name the root that is not in the committed tree: $selector_out"
+if selector_out=$(cd "$selector_repo" \
+  && require_selector_roots "$selector_repo_commit" stale missing-root 2>&1); then
   fail "selector scan root check did not reject a missing root"
 fi
+[[ "$selector_out" == *"expected scan root is missing from commit $selector_repo_commit: missing-root"* ]] \
+  || fail "selector scan root check did not name the missing root: $selector_out"
+
+# Resolving the commit, the root check and both scans must fail when git is not
+# installed. Run each with a PATH that holds only the other programs the scan
+# needs, so the scan reaches git, and require git by name, exit status 127 and
+# that the check could not be done in the check's own message. The root used here
+# is present, so reporting it as missing would send the reader after the wrong
+# problem. List every gap before failing.
+no_git_path="$fixture_dir/no-git-path"
+mkdir "$no_git_path"
+for tool in mktemp cat rm; do
+  printf '#!%s\nexec "%s" "$@"\n' "$BASH" "$(command -v "$tool")" >"$no_git_path/$tool"
+  chmod +x "$no_git_path/$tool"
+done
+no_git_gaps=()
+# expect_no_git <case> <expected message> <function> <args...>
+expect_no_git() {
+  local name="$1" message="$2" out
+  shift 2
+  if out=$(cd "$selector_repo" && PATH="$no_git_path" "$@" 2>&1); then
+    no_git_gaps+=("passed with git missing ($name)")
+  elif [[ "$out" != *"$message"* ]]; then
+    no_git_gaps+=("did not name git when it was missing ($name): $out")
+  elif [[ "$out" == *"scan root is missing"* ]]; then
+    no_git_gaps+=("reported a present root as missing ($name): $out")
+  fi
+}
+expect_no_git "commit" "selector scan cannot resolve the checked-out commit (git exit 127)" \
+  selector_scan_commit
+expect_no_git "root check" "cannot verify scan root in commit $selector_repo_commit: current (git exit 127)" \
+  require_selector_roots "$selector_repo_commit" current
+for selector_pattern in "$stale_package_selector_pattern" "$stale_feature_selector_pattern"; do
+  expect_no_git "scan: $selector_pattern" "fixture selector scan: scan did not complete: scanner printed a diagnostic (git grep exit 127)" \
+    reject_selector_matches "fixture selector scan" "$selector_pattern" "$selector_repo_commit" -- current
+done
+# Git can also be installed and still fail, here on a commit that does not exist.
+# That is not evidence that the root is absent either.
+no_such_commit=0000000000000000000000000000000000000000
+if selector_out=$(cd "$selector_repo" && require_selector_roots "$no_such_commit" current 2>&1); then
+  no_git_gaps+=("passed when git could not read the commit (root check)")
+elif [[ "$selector_out" != *"cannot verify scan root in commit $no_such_commit: current (git exit "* ]]; then
+  no_git_gaps+=("did not report that git could not read the commit (root check): $selector_out")
+fi
+if ((${#no_git_gaps[@]} > 0)); then
+  printf 'selector scan %s\n' "${no_git_gaps[@]}" >&2
+  fail "selector scan did not report a missing git"
+fi
+printf '%s\n' "selector scan cases passed: git missing, commit unreadable, root absent, scanner diagnostic, capture failure, stale selector found, clean root accepted"
 
 selector_commit=$(selector_scan_commit)
 require_selector_roots "$selector_commit" "${selector_scan_roots[@]}"

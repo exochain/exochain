@@ -153,17 +153,24 @@ overclaim_scan_exclude="docs/superpowers/plans/2026-07-08-llm-usage-receipt-exte
 # repository and pass the result to the root check and to the scan, so both read
 # the same tree.
 overclaim_scan_commit() {
-  git rev-parse --verify --quiet 'HEAD^{commit}' \
-    || fail "overclaim scan cannot resolve the checked-out commit"
+  local status=0
+  git rev-parse --verify --quiet 'HEAD^{commit}' || status=$?
+  ((status == 0)) \
+    || fail "overclaim scan cannot resolve the checked-out commit (git exit $status)"
 }
 
-# require_overclaim_roots <commit> <root...>
+# require_overclaim_roots <commit> <root...>: git ls-tree exits 0 and prints nothing
+# for a root that is not in the commit, so any other exit status means git could
+# not do the check and says nothing about the root.
 require_overclaim_roots() {
-  local commit="$1" root
+  local commit="$1" root found status
   shift
   for root in "$@"; do
-    git cat-file -e "$commit:$root" 2>/dev/null \
-      || fail "expected scan root is missing from commit $commit: $root"
+    status=0
+    found=$(git ls-tree --full-tree --name-only "$commit" -- "$root") || status=$?
+    ((status == 0)) \
+      || fail "cannot verify scan root in commit $commit: $root (git exit $status)"
+    [[ -n "$found" ]] || fail "expected scan root is missing from commit $commit: $root"
   done
 }
 
@@ -185,7 +192,7 @@ overclaim_lines() {
   if [[ -s "$diagnostics" ]]; then
     cat "$diagnostics" >&2
     rm -f "$diagnostics"
-    fail "overclaim scan: scanner printed a diagnostic (git grep exit $status)"
+    fail "overclaim scan did not complete: scanner printed a diagnostic (git grep exit $status)"
   fi
   case "$status" in
     0) ;;
@@ -201,7 +208,7 @@ overclaim_lines() {
   if [[ -s "$diagnostics" ]]; then
     cat "$diagnostics" >&2
     rm -f "$diagnostics"
-    fail "overclaim scan: subject filter printed a diagnostic (grep exit $subject_status)"
+    fail "overclaim subject filter did not complete: filter printed a diagnostic (grep exit $subject_status)"
   fi
   rm -f "$diagnostics"
   case "$subject_status" in
@@ -239,9 +246,12 @@ overclaim_fixture_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines "$ove
 [[ "$overclaim_fixture_matches" != *other.md* ]] || fail "overclaim scan matched a line without the subject"
 overclaim_excluded_matches=$(cd "$overclaim_fixture_dir" && overclaim_lines "$overclaim_fixture_commit" -- . ":(exclude)claim.md")
 [[ -z "$overclaim_excluded_matches" ]] || fail "overclaim scan ignored its :(exclude) pathspec"
-if (cd "$overclaim_fixture_dir" && require_overclaim_roots "$overclaim_fixture_commit" claim.md missing-root) 2>/dev/null; then
+if overclaim_out=$(cd "$overclaim_fixture_dir" \
+  && require_overclaim_roots "$overclaim_fixture_commit" claim.md missing-root 2>&1); then
   fail "overclaim scan root check did not reject a missing root"
 fi
+[[ "$overclaim_out" == *"expected scan root is missing from commit $overclaim_fixture_commit: missing-root"* ]] \
+  || fail "overclaim scan root check did not name the missing root: $overclaim_out"
 rm -rf "$overclaim_fixture_dir"
 
 # The scan must cover what was committed, not what the working tree holds, and
@@ -286,9 +296,12 @@ fi
   || fail "overclaim scan diagnostic failure did not name the scan"
 (cd "$overclaim_repo" && require_overclaim_roots "$overclaim_repo_commit" claims clean) \
   || fail "overclaim scan root check rejected committed roots"
-if (cd "$overclaim_repo" && require_overclaim_roots "$overclaim_repo_commit" claims untracked) 2>/dev/null; then
+if overclaim_out=$(cd "$overclaim_repo" \
+  && require_overclaim_roots "$overclaim_repo_commit" claims untracked 2>&1); then
   fail "overclaim scan root check accepted a root that is not in the committed tree"
 fi
+[[ "$overclaim_out" == *"expected scan root is missing from commit $overclaim_repo_commit: untracked"* ]] \
+  || fail "overclaim scan root check did not name the root that is not in the committed tree: $overclaim_out"
 
 # Both stages capture what the scanner prints on stderr. When that capture
 # cannot be set up, the shell returns 1 without starting the scanner, and 1
@@ -339,6 +352,61 @@ if ((${#capture_gaps[@]} > 0)); then
   printf 'overclaim scan %s\n' "${capture_gaps[@]}" >&2
   fail "overclaim scan accepted a capture that could not be set up"
 fi
+
+# Resolving the commit, the root check and the scan must fail when git is not
+# installed, and the subject filter must fail when grep is not installed. Run
+# each with a PATH that holds only the other programs the scan needs, so the
+# missing one is reached, and require its name, exit status 127 and that the
+# check could not be done in the check's own message. The root used here is
+# present, so reporting it as missing would send the reader after the wrong
+# problem. The grep case scans the committed overclaim, so the first stage finds
+# its match and the filter runs. List every gap before failing.
+overclaim_path_dir=$(mktemp -d)
+mkdir "$overclaim_path_dir/no-git" "$overclaim_path_dir/no-grep"
+for tool in mktemp cat rm; do
+  printf '#!%s\nexec "%s" "$@"\n' "$BASH" "$(command -v "$tool")" >"$overclaim_path_dir/no-git/$tool"
+done
+cp "$overclaim_path_dir/no-git"/* "$overclaim_path_dir/no-grep/"
+printf '#!%s\nexec "%s" "$@"\n' "$BASH" "$real_git" >"$overclaim_path_dir/no-grep/git"
+chmod +x "$overclaim_path_dir"/*/*
+missing_tool_gaps=()
+# expect_missing_tool <case> <path dir> <expected message> <function> <args...>
+expect_missing_tool() {
+  local name="$1" path_dir="$2" message="$3" out
+  shift 3
+  if out=$(cd "$overclaim_repo" && PATH="$overclaim_path_dir/$path_dir" "$@" 2>&1); then
+    missing_tool_gaps+=("passed without its scanner ($path_dir, $name)")
+  elif [[ "$out" != *"$message"* ]]; then
+    missing_tool_gaps+=("did not name the missing scanner ($path_dir, $name): $out")
+  elif [[ "$out" == *"scan root is missing"* ]]; then
+    missing_tool_gaps+=("reported a present root as missing ($path_dir, $name): $out")
+  fi
+}
+expect_missing_tool "commit" no-git "overclaim scan cannot resolve the checked-out commit (git exit 127)" \
+  overclaim_scan_commit
+expect_missing_tool "root check" no-git \
+  "cannot verify scan root in commit $overclaim_repo_commit: clean (git exit 127)" \
+  require_overclaim_roots "$overclaim_repo_commit" clean
+expect_missing_tool "scan" no-git \
+  "overclaim scan did not complete: scanner printed a diagnostic (git grep exit 127)" \
+  overclaim_lines "$overclaim_repo_commit" -- clean
+expect_missing_tool "subject filter" no-grep \
+  "overclaim subject filter did not complete: filter printed a diagnostic (grep exit 127)" \
+  overclaim_lines "$overclaim_repo_commit" -- claims
+rm -rf "$overclaim_path_dir"
+# Git can also be installed and still fail, here on a commit that does not exist.
+# That is not evidence that the root is absent either.
+no_such_commit=0000000000000000000000000000000000000000
+if overclaim_out=$(cd "$overclaim_repo" && require_overclaim_roots "$no_such_commit" clean 2>&1); then
+  missing_tool_gaps+=("passed when git could not read the commit (root check)")
+elif [[ "$overclaim_out" != *"cannot verify scan root in commit $no_such_commit: clean (git exit "* ]]; then
+  missing_tool_gaps+=("did not report that git could not read the commit (root check): $overclaim_out")
+fi
+if ((${#missing_tool_gaps[@]} > 0)); then
+  printf 'overclaim scan %s\n' "${missing_tool_gaps[@]}" >&2
+  fail "overclaim scan did not report a missing scanner"
+fi
+echo "overclaim scan cases passed: git missing, grep missing, commit unreadable, root absent, scanner diagnostic, capture failure, overclaim found, clean root accepted"
 
 chmod 600 "$overclaim_repo/claims/claim.md"
 rm -rf "$overclaim_repo" "$overclaim_shim_dir"
