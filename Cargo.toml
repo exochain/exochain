@@ -163,6 +163,12 @@ as_conversions = "warn"
 unwrap_used = "deny"
 expect_used = "deny"
 
+# Root ceremony tests repeatedly run 7-of-13 FROST key generation. Optimize
+# the external curve arithmetic while keeping the test profile's checks and
+# leaving workspace code at its normal optimization level for LLVM coverage.
+[profile.test.package.curve25519-dalek]
+opt-level = 2
+
 [profile.release]
 lto = true
 codegen-units = 1

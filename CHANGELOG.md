@@ -25,6 +25,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0] - Unreleased
 
+### Added
+
+- Pull requests targeting `main` must update `README.md` and `CHANGELOG.md`.
+  The `docs-gate` CI check enforces this. The `skip-docs-gate` label is a
+  documented bypass for the rare case where those files should not change,
+  and should be used only with a written justification on the pull request.
+  The gate also runs when an open pull request is retargeted to `main`, treats
+  a required document that the pull request deletes as missing, stops with its
+  own diagnostic when a GitHub API call fails, and, at GitHub's 3,000-file cap,
+  passes when both required documents are visible and fails only when it cannot
+  confirm them. A regression test,
+  `tools/test_docs_gate.sh`, covers these cases.
+
 ### Changed
 
 - Production MCP callers must supply exact-action authorization and a shared
@@ -37,6 +50,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environments.
 - Align first-party Rust, npm and Python package versions at 0.4.0 without
   upgrading third-party dependencies. This entry does not claim publication.
+
+### Added
+
+- Verify exported Allow and Deny receipts after validator rotation using
+  genuine RFC 3161 test evidence. The reviewer pack includes both examples,
+  separate trust inputs, digests and commands for offline verification. (#917)
+- Publish the per-variant receipt signing profile and independently reproducible
+  byte vectors. Existing signed bytes, signing domains and receipt IDs are
+  preserved. (#917)
+- Parse signed RFC 3161 accuracy and report nominal genTime and declared
+  accuracy. With declared accuracy, report a conservative millisecond upper
+  bound on when action evidence existed. When the token omits accuracy,
+  report the exact nominal genTime and indicate that the upper bound is
+  unknown. Missing TSA trust anchors have a distinct verification error. (#917)
+
+### Changed (breaking)
+
+- `VerifiedReceipt.trusted_time` is removed. It held the nominal TSA time
+  rounded down to milliseconds; use `tsa_gen_time` for the exact
+  GeneralizedTime text or the receipt's `created_at` for its millisecond value.
+- `VerifiedReceipt.subject_signed_at` becomes `subject_declared_time`.
+- The receipt and timestamp results expose `action_evidence_existed_by` as an
+  `Option<Timestamp>`. For evidence deadlines use this field and treat `None`
+  as an unknown upper bound. Do not use nominal genTime as an upper bound or
+  fall back to it when the bound is `None`.
+- `VerifiedReceipt.inclusion` uses the new public `InclusionVerification`
+  enum. Verified results also expose the stored decision, reason codes and TSA
+  timing metadata. Public result structs and the changed error and inclusion
+  enums are non-exhaustive.
+- `VerifyError::StaleTreeHead` becomes `CheckpointMismatch`. An exact match
+  includes the full signed head. Diagnosing rollback requires more evidence
+  than a mismatch.
+- The verifier CLI reports the chain ID, zero-based position, historical or
+  checkpoint-matched inclusion, authenticated outcome and reasons,
+  action-evidence upper bound status, nominal genTime, declared TSA accuracy and
+  subject-declared time.
 
 ### Security
 

@@ -18,8 +18,8 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use exo_avc::{
-    AvcReceiptEvidenceSubject, AvcReceiptExternalTimestampProofKind, AvcReceiptTimestampProvenance,
-    AvcTrustReceipt,
+    AvcDecision, AvcReasonCode, AvcReceiptEvidenceSubject, AvcReceiptExternalTimestampProofKind,
+    AvcReceiptTimestampProvenance, AvcTrustReceipt,
 };
 use exo_core::{Hash256, Timestamp, crypto};
 use serde::{Deserialize, Serialize};
@@ -29,7 +29,8 @@ use crate::{
     inclusion::{LeafPath, ReceiptInclusionProof, ReceiptTreeHead},
     key_bundle::{KeyBundle, KeyRole},
     rfc3161::{
-        Rfc3161TrustAnchors, deterministic_nonce_hex, verify_timestamp_token_with_trust_anchors,
+        Rfc3161Accuracy, Rfc3161TrustAnchors, Rfc3161VerifiedTimestamp, deterministic_nonce_hex,
+        verify_timestamp_token_with_trust_anchors,
     },
 };
 
@@ -65,8 +66,8 @@ pub struct TsaTrust {
     /// SPKI of CAs trusted to issue TSA signing certificates.
     #[serde(default)]
     pub issuing_ca_spki_der_hex: Vec<String>,
-    /// TSA policy OIDs the caller accepts. When empty, any policy is
-    /// accepted (the policy is still covered by the validator signature).
+    /// TSA policy OIDs the caller accepts. An empty list accepts any policy
+    /// authenticated by a trusted TSA and bound to the validator signature.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_policy_oids: Vec<String>,
 }
@@ -76,15 +77,11 @@ pub struct TsaTrust {
 pub struct TrustInputs {
     pub key_bundle: KeyBundle,
     pub tsa: TsaTrust,
-    /// The latest tree head the caller trusts for this validator's chain,
-    /// for example one fetched from the node just before verification.
+    /// The caller's trusted checkpoint for this validator's chain.
     ///
-    /// When set, the bundle's proof must be against exactly this head. A
-    /// receipt removed by a rollback cannot be proven under a later head,
-    /// so an older bundle fails with [`VerifyError::StaleTreeHead`] and the
-    /// caller must re-fetch the proof. When absent, the bundle's own head is
-    /// accepted: the result then means the receipt was in the chain when the
-    /// validator signed that head, not that it still is.
+    /// The proof must match this head exactly when supplied. A mismatch can
+    /// result from ordinary chain growth or rollback. Without a pin, the
+    /// result establishes historical inclusion under the presented head.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_tree_head: Option<crate::inclusion::ReceiptTreeHead>,
     /// The chain the caller expects: the receipt ID of its genesis receipt.
@@ -95,8 +92,29 @@ pub struct TrustInputs {
     pub expected_chain_id: Option<Hash256>,
 }
 
+/// How the signed inclusion proof relates to the caller's checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InclusionVerification {
+    /// The receipt was in the chain when the validator signed the presented
+    /// head. The caller supplied no checkpoint.
+    HistoricalInclusion,
+    /// The presented signed head exactly matches the caller's checkpoint.
+    CheckpointMatched,
+}
+
+impl std::fmt::Display for InclusionVerification {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::HistoricalInclusion => "historical inclusion under the presented signed head",
+            Self::CheckpointMatched => "inclusion under the caller's pinned head",
+        })
+    }
+}
+
 /// Facts established by a successful verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct VerifiedReceipt {
     pub receipt_id: Hash256,
     /// Zero-based position of the receipt in the receipt chain.
@@ -105,14 +123,25 @@ pub struct VerifiedReceipt {
     pub tree_size: u64,
     /// Chain the receipt was proven in: the receipt ID of its genesis receipt.
     pub chain_id: Hash256,
-    /// Time asserted by the RFC 3161 timestamp authority. The token covers
-    /// the receipt's action evidence (credential, action, action commitment,
-    /// descriptor hash and previous receipt) and equals the receipt time.
-    /// The decision and reason codes are attested by the validator
-    /// signature, not by the timestamp authority.
-    pub trusted_time: Timestamp,
-    /// Time the subject (agent) signed, distinct from `trusted_time`.
-    pub subject_signed_at: Timestamp,
+    /// Whether the proof matched a caller-pinned checkpoint.
+    pub inclusion: InclusionVerification,
+    /// Outcome authenticated by the validator signature.
+    pub decision: AvcDecision,
+    /// Validator-signed reasons in their original order.
+    pub reason_codes: Vec<AvcReasonCode>,
+    /// `Some` is the RFC 3161 upper bound from nominal genTime plus declared
+    /// accuracy, rounded up to a millisecond. `None` means the upper bound is
+    /// unknown because the token declares no accuracy. Callers checking an
+    /// evidence deadline should use this field. `tsa_gen_time` reports the
+    /// nominal value separately.
+    /// The token establishes no decision or tree-head signing time.
+    pub action_evidence_existed_by: Option<Timestamp>,
+    /// Exact nominal UTC genTime in the token's GeneralizedTime notation.
+    pub tsa_gen_time: String,
+    /// Accuracy declared by the TSA in the signed token, when present.
+    pub tsa_accuracy: Option<Rfc3161Accuracy>,
+    /// Time asserted by the subject in its signed action.
+    pub subject_declared_time: Timestamp,
     pub validator_did: String,
     pub subject_did: String,
     /// Whether the subject's signed action carried a human approval. This is
@@ -126,11 +155,11 @@ pub struct VerifiedReceipt {
 /// Every property must pass. Checks run in this order and the first failure
 /// is returned: legacy-receipt material, validator identity at the receipt
 /// time (property 3), RFC 3161 trusted time (property 4), agent identity at
-/// the trusted time and at its signed time (property 3), signatures over the
+/// the nominal receipt time and its declared action time (property 3), signatures over the
 /// exact stored bytes (property 1), and inclusion and chain position under a
-/// tree head signed by the receipt validator (property 2). The agent's signed
-/// time may not be later than the trusted time, and when the caller pins a
-/// latest tree head the proof must be against exactly that head. Time is checked before the validator signature so a
+/// tree head signed by the receipt validator (property 2). The subject's
+/// declared time must be at or before the nominal receipt time. A pinned
+/// checkpoint requires an exact head match. Time is checked before the validator signature so a
 /// missing or bad timestamp reports as such, even though the timestamp proof
 /// is also covered by the validator's signed bytes.
 ///
@@ -165,12 +194,13 @@ pub fn verify_receipt_bundle(
     )?;
 
     // Property 4: RFC 3161 trusted time over this receipt's evidence.
-    let trusted_time = verify_trusted_time(receipt, &trust.tsa)?;
+    let timestamp = verify_trusted_time(receipt, &trust.tsa)?;
+    let nominal_time = timestamp.issued_at;
 
     // Property 3: the agent key must be valid at the trusted time, not only
     // at the time the agent asserted in its own signed bytes, so an expired
     // key cannot backdate `validation_now` into its validity window.
-    for at in [&trusted_time, &attestation.validation_now] {
+    for at in [&nominal_time, &attestation.validation_now] {
         trust.key_bundle.require_key(
             &attestation.subject_did,
             &attestation.subject_public_key,
@@ -178,9 +208,9 @@ pub fn verify_receipt_bundle(
             Some(at),
         )?;
     }
-    // The agent cannot have signed after the timestamp authority saw the
-    // evidence that commits to its signed action.
-    if attestation.validation_now > trusted_time {
+    // Compare the subject-declared action time to the nominal timestamp
+    // used by the receipt. This check does not date the subject signature.
+    if attestation.validation_now > nominal_time {
         return Err(VerifyError::SubjectTimeAfterTrustedTime);
     }
 
@@ -222,8 +252,17 @@ pub fn verify_receipt_bundle(
         leaf_index: proof.leaf_index,
         tree_size: proof.tree_head.tree_size,
         chain_id: proof.tree_head.chain_id,
-        trusted_time,
-        subject_signed_at: attestation.validation_now,
+        inclusion: if trust.latest_tree_head.is_some() {
+            InclusionVerification::CheckpointMatched
+        } else {
+            InclusionVerification::HistoricalInclusion
+        },
+        decision: receipt.decision,
+        reason_codes: receipt.reason_codes.clone(),
+        action_evidence_existed_by: timestamp.action_evidence_existed_by,
+        tsa_gen_time: timestamp.gen_time,
+        tsa_accuracy: timestamp.accuracy,
+        subject_declared_time: attestation.validation_now,
         validator_did: receipt.validator_did.to_string(),
         subject_did: attestation.subject_did.to_string(),
         human_approval_present_unverified: decoded.action.human_approval.is_some(),
@@ -386,7 +425,7 @@ fn check_inclusion(
     if let Some(latest) = trust.latest_tree_head.as_ref()
         && latest != &proof.tree_head
     {
-        return Err(VerifyError::StaleTreeHead {
+        return Err(VerifyError::CheckpointMismatch {
             proof_tree_size: proof.tree_head.tree_size,
             latest_tree_size: latest.tree_size,
         });
@@ -403,7 +442,7 @@ fn subject_mismatch(reason: &str) -> VerifyError {
 fn verify_trusted_time(
     receipt: &AvcTrustReceipt,
     tsa: &TsaTrust,
-) -> Result<Timestamp, VerifyError> {
+) -> Result<Rfc3161VerifiedTimestamp, VerifyError> {
     let Some(proof) = receipt.external_timestamp_proof.as_ref() else {
         return Err(VerifyError::TimestampMissing);
     };
@@ -475,6 +514,9 @@ fn verify_trusted_time(
         ));
     }
 
+    if tsa.signer_spki_der_hex.is_empty() && tsa.issuing_ca_spki_der_hex.is_empty() {
+        return Err(VerifyError::MissingTsaTrustAnchors);
+    }
     let anchors = Rfc3161TrustAnchors::new(
         tsa.signer_spki_der_hex.clone(),
         tsa.issuing_ca_spki_der_hex.clone(),
@@ -503,5 +545,5 @@ fn verify_trusted_time(
             "receipt time does not equal the timestamp authority time",
         ));
     }
-    Ok(verified.issued_at)
+    Ok(verified)
 }

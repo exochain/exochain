@@ -162,6 +162,7 @@ All of the following must pass before a PR can be merged:
 - [ ] `cargo audit` passes
 - [ ] `cargo +1.98.1 doc --no-deps` succeeds
 - [ ] Coverage >= 90% (verified by CI)
+- [ ] `README.md` and `CHANGELOG.md` are updated (enforced by the `docs-gate` CI check; use the `skip-docs-gate` label only with a written justification)
 
 Once your change passes the PR checklist, see
 [docs/guides/DEPLOYMENT.md](./docs/guides/DEPLOYMENT.md) for how the merged
@@ -195,7 +196,7 @@ Use the following template:
 ```
 
 ### Review Process
-1. **Automated Bailiff**: CI checks formatting, linting, tests, coverage, `cargo deny`, and audit.
+1. **Automated Bailiff**: CI checks formatting, linting, tests, coverage, `cargo deny`, audit, and the `docs-gate` requirement that `README.md` and `CHANGELOG.md` change on pull requests to `main`.
 2. **Peer Review**: Two maintainers must approve.
 3. **Security Review**: Security-sensitive changes, including changes to `exo-core`, `exo-gatekeeper`, or `exo-consent`, require technical security audit evidence and human maintainer review of its findings before merge, under the accountability described below.
 
