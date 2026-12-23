@@ -201,6 +201,51 @@ DB resolver returns the same deny-all context as the scaffold.
 **When NOT to enable**: local development without Docker, CI unit-test jobs
 (Gates 1–12), or environments where you intentionally want deny-all behavior.
 
+### Node feature selections: default and slim trust-fabric
+
+`exochain-node` (the `exochain` binary) has two production feature selections:
+
+| Selection | Command | Surface |
+|---|---|---|
+| Default | `cargo build --release --locked -p exochain-node --bin exochain` | `trust-fabric` + `economy` — unchanged node surface, including `/api/v1/economy/*` |
+| Slim trust-fabric | `cargo build --release --locked -p exochain-node --bin exochain --no-default-features --features trust-fabric` | Gateway production DB path and DAG DB gateway proxy; no economy/settlement layer |
+
+`trust-fabric` enables `exochain-gateway/default` (`production-db`) and
+`dagdb-gateway-proxy`. `economy` enables `exochain-economy`, the node economy
+router and persistence methods, and `exochain-sdk/economy` on the gateway-proxy
+SDK path. The slim selection compiles none of those: `exochain-economy` is
+absent from its dependency graph (`bash tools/test_node_feature_selections.sh
+graph` checks this in CI).
+
+What the slim node does differently, and nothing else:
+
+- `/api/v1/economy/*` (all 34 routes: quote, settle, receipts, policy, anchors,
+  missions, bailment terms, settlements, and the other economy objects) is not
+  registered. Requests get an empty 404 after the normal bearer-auth layer —
+  unauthenticated reads of non-public economy paths still get 401, because the
+  auth rules are the same in both builds. There is no stub handler and no
+  fallback that fabricates quotes, settlements, or receipts.
+- Startup logs `Economy layer not compiled in (slim trust-fabric build ...)`
+  instead of `Economy router ready ...`.
+- The economy storage tables (SQLite `economy_*`, Postgres
+  `dagdb_node_economy_*` from the `exo-dag-db-postgres` migrations, which both
+  selections run via `production-db`) are still created and
+  left untouched. On the Postgres DAG DB store that `exochain start` uses, a
+  live `default -> slim -> default` binary switch against the same database,
+  tenant, and namespace was exercised locally ([PR #932 switch
+  evidence](https://github.com/exochain/exochain/pull/932#issuecomment-7874939941)):
+  economy records and their anchor history written by the default node were
+  byte-identical over HTTP and in direct database snapshots after returning to
+  default, and core DAG records written while slim ran were preserved (a
+  separate local store-harness economy read on Postgres hit an unresolved
+  connection-pool timeout, distinct from the passing HTTP and database checks).
+  The SQLite backend (`SqliteDagStore::open`) is the legacy/test store and was
+  checked at the store level only, not as a live binary switch. Back up the
+  database and data directory before switching selections.
+
+The container images (`Dockerfile`, `deploy/Dockerfile.node`) still build the
+default selection; the slim selection is opt-in at build time.
+
 ---
 
 ## Health Checks
