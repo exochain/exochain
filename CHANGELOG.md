@@ -40,6 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Gate 9 scan checks no longer pass when a scan does not complete (#934,
+  #933). The five scripts named in the README fail, naming the root, when a
+  scan root is missing, and fail on any scanner status other than match or no
+  match. The crates.io selector scan and the agent-prompt overclaim scan now
+  read the committed tree of the checked-out commit with `git grep` instead of
+  `rg`, which the Gate 9 runner lacks, and fail if the scanner prints any
+  diagnostic or its diagnostics cannot be captured.
 - Production MCP callers must supply exact-action authorization and a shared
   durable execution journal before dispatch (PR #891). Deploy the updated node
   before upgrading callers; unknown AVC request fields now fail closed.
