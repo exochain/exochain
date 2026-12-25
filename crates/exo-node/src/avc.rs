@@ -65,6 +65,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use exo_authority::permission::Permission;
@@ -1329,19 +1330,40 @@ fn anchor_persisted_deny_receipt(
     if response.receipt.decision != AvcDecision::Deny {
         return Ok(());
     }
-    let finality = commit_exochain_finality(finality_store, &response.receipt, receipt_signer)
-        .map_err(exochain_finality_error)?;
-    let Some(finality) = finality else {
-        return Err((
-            StatusCode::FORBIDDEN,
-            format!(
-                "AVC validation denied: {:?}",
-                response.validation.reason_codes
-            ),
-        ));
+    // A denial receipt is evidence of the refused attempt. Keep it stored
+    // when no finality store is configured, and when anchoring fails.
+    let finality = match commit_exochain_finality(finality_store, &response.receipt, receipt_signer)
+    {
+        Ok(finality) => finality,
+        Err(error) => {
+            tracing::warn!(%error, "denial receipt was stored but finality anchoring failed");
+            None
+        }
     };
-    attach_exochain_finality(response, Some(finality));
+    if let Some(finality) = finality {
+        attach_exochain_finality(response, Some(finality));
+    }
     Ok(())
+}
+
+/// A stored denial that was not anchored is still a refusal.
+/// Return 403 with the signed denial receipt so the caller can keep the evidence.
+fn receipt_emission_http_response(response: EmitReceiptResponse) -> ApiResult<Response> {
+    if response.receipt.decision == AvcDecision::Deny && response.exochain_finality_hash.is_none() {
+        let body = serde_json::to_vec(&response).map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "denial receipt response serialization failed".into(),
+            )
+        })?;
+        return Ok((
+            StatusCode::FORBIDDEN,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response());
+    }
+    Ok(Json(response).into_response())
 }
 
 #[derive(Clone)]
@@ -4377,7 +4399,7 @@ async fn handle_validate(
 async fn handle_emit_receipt(
     State(state): State<Arc<AvcApiState>>,
     Json(submitted_receipt_request): Json<serde_json::Value>,
-) -> ApiResult<Json<EmitReceiptResponse>> {
+) -> ApiResult<Response> {
     let payload: EmitReceiptRequest = serde_json::from_value(submitted_receipt_request.clone())
         .map_err(|_| {
             (
@@ -4461,8 +4483,7 @@ async fn handle_emit_receipt(
             let mut validation_request = submitted_request;
             validation_request.now = trusted_now;
             let validation = validate_avc(&validation_request, registry).map_err(map_avc_error)?;
-            if validation.decision != AvcDecision::Allow
-                && (validation.decision != AvcDecision::Deny || finality_store.is_none())
+            if validation.decision != AvcDecision::Allow && validation.decision != AvcDecision::Deny
             {
                 return Err((
                     StatusCode::FORBIDDEN,
@@ -4566,13 +4587,13 @@ async fn handle_emit_receipt(
     }
     let mut response = response;
     attach_receipt_inclusion(&state, &mut response).await?;
-    Ok(Json(response))
+    receipt_emission_http_response(response)
 }
 
 async fn handle_llm_usage_emit_receipt(
     State(state): State<Arc<AvcApiState>>,
     Json(submitted_receipt_request): Json<serde_json::Value>,
-) -> ApiResult<Json<EmitReceiptResponse>> {
+) -> ApiResult<Response> {
     let payload: LlmUsageReceiptEmitRequest =
         serde_json::from_value(submitted_receipt_request.clone()).map_err(|_error| {
             tracing::warn!("rejected malformed LYNK receipt request");
@@ -4679,8 +4700,7 @@ async fn handle_llm_usage_emit_receipt(
             let mut validation_request = submitted_request;
             validation_request.now = trusted_now;
             let validation = validate_avc(&validation_request, registry).map_err(map_avc_error)?;
-            if validation.decision != AvcDecision::Allow
-                && (validation.decision != AvcDecision::Deny || finality_store.is_none())
+            if validation.decision != AvcDecision::Allow && validation.decision != AvcDecision::Deny
             {
                 return Err((
                     StatusCode::FORBIDDEN,
@@ -4780,7 +4800,7 @@ async fn handle_llm_usage_emit_receipt(
     }
     let mut response = response;
     attach_receipt_inclusion(&state, &mut response).await?;
-    Ok(Json(response))
+    receipt_emission_http_response(response)
 }
 
 #[derive(Clone)]
@@ -5912,9 +5932,10 @@ async fn handle_stamp_hash_only_claim(
 /// Build the AVC API router. POST routes inherit bearer-token auth
 /// from the merged write guard in `main.rs`. The validation route returns
 /// ordinary AVC denials as `200 OK` with `decision: Deny`. Receipt emission
-/// returns a signed Deny receipt only after that receipt is stored and then
-/// anchored. A failed registry write commits no finality node. A failed anchor
-/// rolls the registry write back. Neither response claims a receipt.
+/// stores a signed, chained denial receipt for a Deny decision even when no
+/// finality store is configured, and keeps that receipt if anchoring fails.
+/// An anchored denial is returned as 200 OK. A denial that is stored but
+/// not anchored is returned as 403 with the denial receipt in the body.
 pub fn avc_router(state: Arc<AvcApiState>) -> Router {
     Router::new()
         .route("/api/v1/avc/issue", post(handle_issue))
@@ -9406,7 +9427,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let body = String::from_utf8(read_body(response).await).unwrap();
         assert!(body.contains("JurisdictionDenied"));
-        assert_eq!(state.registry.lock().unwrap().receipt_count(), 0);
+        assert_eq!(state.registry.lock().unwrap().receipt_count(), 1);
     }
 
     #[tokio::test]
@@ -9630,7 +9651,15 @@ mod tests {
         let response = post_lynk_emit_request(avc_router(Arc::clone(&state)), &request).await;
 
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert_eq!(state.registry.lock().unwrap().receipt_count(), 0);
+        let parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(response).await).unwrap();
+        assert_eq!(parsed.receipt.decision, AvcDecision::Deny);
+        assert!(parsed.receipt.verify_id().unwrap());
+        assert_eq!(state.registry.lock().unwrap().receipt_count(), 1);
+        assert_eq!(
+            state.registry.lock().unwrap().receipt_chain_head(),
+            Some(parsed.receipt.receipt_id)
+        );
     }
 
     #[tokio::test]
@@ -11008,7 +11037,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert_eq!(state.registry.lock().unwrap().receipt_count(), 0);
+        let parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(response).await).unwrap();
+        assert_eq!(parsed.receipt.decision, AvcDecision::Deny);
+        assert!(parsed.receipt.verify_id().unwrap());
+        assert_eq!(state.registry.lock().unwrap().receipt_count(), 1);
     }
 
     #[tokio::test]
@@ -11070,7 +11103,7 @@ mod tests {
             response_text.contains("Expired"),
             "a 2020 Unix expiry must be denied under the default clock: {response_text}"
         );
-        assert_eq!(state.registry.lock().unwrap().receipt_count(), 0);
+        assert_eq!(state.registry.lock().unwrap().receipt_count(), 1);
     }
 
     #[tokio::test]
@@ -12978,7 +13011,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn receipt_emit_rejects_denied_validation_without_receipt() {
+    async fn receipt_emit_denied_validation_without_finality_store_returns_signed_denial_receipt() {
         let state = fresh_state();
         let credential = baseline_credential();
         state
@@ -13008,14 +13041,98 @@ mod tests {
                     .method(Method::POST)
                     .uri("/api/v1/avc/receipts/emit")
                     .header("content-type", "application/json")
-                    .body(Body::from(body))
+                    .body(Body::from(body.clone()))
                     .unwrap(),
             )
             .await
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert_eq!(state.registry.lock().unwrap().receipt_count(), 0);
+        let parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(response).await).unwrap();
+        assert_eq!(parsed.validation.decision, AvcDecision::Deny);
+        assert_eq!(parsed.receipt.decision, AvcDecision::Deny);
+        assert_eq!(parsed.receipt.previous_receipt_hash, None);
+        assert!(parsed.exochain_finality_hash.is_none());
+        assert!(parsed.receipt.verify_id().unwrap());
+        parsed
+            .receipt
+            .verify_signed_payload(&validator_keypair().public_key())
+            .expect("denial receipt signature must verify");
+        assert_eq!(
+            parsed.receipt_hash,
+            format!("{}", parsed.receipt.receipt_id)
+        );
+        {
+            let registry = state.registry.lock().unwrap();
+            assert_eq!(registry.receipt_count(), 1);
+            assert_eq!(
+                registry.receipt_chain_head(),
+                Some(parsed.receipt.receipt_id)
+            );
+            let stored = registry
+                .get_receipt(&parsed.receipt.receipt_id)
+                .expect("denied attempt must persist the denial receipt");
+            assert_eq!(stored, parsed.receipt);
+        }
+
+        let fetched = avc_router(Arc::clone(&state))
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("/api/v1/avc/receipts/{}", parsed.receipt_hash))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fetched.status(), StatusCode::OK);
+        let fetched_receipt: AvcTrustReceipt =
+            serde_json::from_slice(&read_body(fetched).await).unwrap();
+        assert_eq!(fetched_receipt, parsed.receipt);
+
+        let replay = avc_router(Arc::clone(&state))
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/avc/receipts/emit")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::FORBIDDEN);
+        let replay_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(replay).await).unwrap();
+        assert_eq!(replay_parsed.receipt, parsed.receipt);
+        assert_eq!(state.registry.lock().unwrap().receipt_count(), 1);
+
+        let mut decision_tampered = parsed.receipt.clone();
+        decision_tampered.decision = AvcDecision::Allow;
+        assert!(
+            !decision_tampered.verify_id().unwrap(),
+            "changing the denial decision must break the receipt id"
+        );
+
+        let mut signature_tampered = parsed.receipt.clone();
+        match &mut signature_tampered.signature {
+            Signature::Ed25519(bytes) => bytes[0] ^= 0x01,
+            other => panic!("expected an Ed25519 denial receipt signature, got {other:?}"),
+        }
+        assert!(
+            signature_tampered
+                .verify_signed_payload(&validator_keypair().public_key())
+                .is_err(),
+            "changing the signature must fail verification"
+        );
+
+        let mut chain_tampered = parsed.receipt.clone();
+        chain_tampered.previous_receipt_hash = Some(Hash256::from_bytes([0x11; 32]));
+        assert!(
+            !chain_tampered.verify_id().unwrap(),
+            "changing the chain link must break the receipt id"
+        );
     }
 
     #[tokio::test]
@@ -13208,7 +13325,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn receipt_emit_does_not_claim_deny_receipt_when_anchor_fails() {
+    async fn receipt_emit_keeps_signed_denial_receipt_when_anchor_fails() {
         let dir = tempfile::tempdir().unwrap();
         let finality_store = Arc::new(Mutex::new(
             crate::store::SqliteDagStore::open(dir.path()).unwrap(),
@@ -13252,11 +13369,26 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let response_text = String::from_utf8(read_body(response).await).unwrap();
-        assert_eq!(response_text, "AVC EXOCHAIN finality persistence failed");
-        assert!(!response_text.contains("receipt_hash"));
-        assert_eq!(state.registry.lock().unwrap().receipt_count(), 0);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(response).await).unwrap();
+        assert_eq!(parsed.receipt.decision, AvcDecision::Deny);
+        assert!(parsed.exochain_finality_hash.is_none());
+        assert!(parsed.receipt.verify_id().unwrap());
+        parsed
+            .receipt
+            .verify_signed_payload(&validator_keypair().public_key())
+            .expect("denial receipt signature must verify after anchor failure");
+        assert_eq!(state.registry.lock().unwrap().receipt_count(), 1);
+        assert_eq!(
+            state
+                .registry
+                .lock()
+                .unwrap()
+                .get_receipt(&parsed.receipt.receipt_id)
+                .expect("anchor failure must keep the stored denial receipt"),
+            parsed.receipt
+        );
         assert!(
             finality_store.lock().is_err(),
             "anchor failure must leave the finality store unusable"
