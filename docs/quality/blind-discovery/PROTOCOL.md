@@ -252,11 +252,14 @@ maintainer review on #907 asks for.
    A missing or unverifiable signature, any mismatched value, or a `FAIL`
    means the record is not signed and no baseline run starts. So does a
    setup in which the checker is the only custodian able to verify. Both
-   custodians keep the attestation and its signature and hand them to the
-   reviewer with the sealed file at the reveal (section 5.5). Neither holds
-   prompt text, so neither is sealed content.
-5. The owner posts a comment on issue #907 with the instrument SHA-256 and the
-   freeze commit's SHA. GitHub's comment timestamp is the time anchor. The
+   custodians keep the attestation and its signature. During the independent
+   review they hand them, with the sealed file, privately to the reviewer
+   (section 5.6), before the sealed file is published. Neither the attestation
+   nor its signature holds prompt text, so neither is sealed content.
+5. The owner posts a comment on issue #907 with the instrument SHA-256, the
+   instrument's byte length and the freeze commit's SHA. All three go in this
+   first comment, because the reviewer matches both the digest and the length
+   against it (section 5.6). GitHub's comment timestamp is the time anchor. The
    comment must not be edited afterwards; an edit shows in its history and
    voids the freeze.
 
@@ -306,15 +309,31 @@ counts side by side, with no improvement wording (section 11, rule 5).
 ### 5.5 Reveal
 
 The sealed file stays sealed through the baseline, the post-change run and
-the independent review. It is then committed to this folder unchanged, in a
-commit that also adds a `.gitattributes` rule marking that file `-text`, so
-Git never rewrites its line endings. The commit message records its byte
-length.
+the reviewer's private check (section 5.6). It is then committed to this
+folder unchanged, in a commit that also adds a `.gitattributes` rule marking
+that file `-text`, so Git never rewrites its line endings. The commit message
+records its byte length. The reviewer's published check (section 5.6) follows
+this commit.
 
 ### 5.6 What a reviewer verifies
 
-- The SHA-256 and byte length of the revealed file, as checked out, equal the
-  values in `freeze-v1.md` and the freeze comment.
+The reviewer checks in two steps:
+
+1. **Private check, before the reveal.** The custodians hand the reviewer the
+   sealed file, the prompt self-check attestation and its signature privately
+   (section 5.3, step 4). The reviewer checks the list below against that
+   private copy.
+2. **Published check, after the reveal.** In a fresh checkout of the reveal
+   commit (section 5.5), the reviewer checks that the published file's
+   SHA-256 and byte length equal the values in `freeze-v1.md` and the freeze
+   comment. The reviewer then records the reveal commit's SHA and the result
+   on issue #907. No improvement claim is made before this check passes:
+   checking the private copy alone leaves the publication unverified.
+
+The list:
+
+- The SHA-256 and byte length of the sealed file equal the values in
+  `freeze-v1.md` and the freeze comment.
 - The freeze commit is signed or tagged, and the freeze comment is unedited,
   names that commit, and is earlier than the first run in both phases.
 - The prompt self-check attestation's SHA-256 equals the value in
@@ -327,7 +346,7 @@ length.
   settings evidence shows training, memory, retention, access and history
   settings that meet section 5.4.
 - Every run record carries that same hash in `instrument_sha256`.
-- Each record's `prompt_sha256` matches the revealed file, computed as
+- Each record's `prompt_sha256` matches the sealed file, computed as
   `RUBRIC.md` section 1 defines.
 - Both phases followed the matrix, counts, waiting period and review subset
   bound in the freeze record.
