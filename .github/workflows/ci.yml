@@ -213,18 +213,51 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - name: Coverage policy guard
         run: bash tools/test_coverage_policy.sh
+      # Disk reclamation takes minutes, so it runs in the background while the
+      # toolchain and cache are restored. "Wait for coverage runner disk" blocks
+      # the cargo-tarpaulin install and instrumentation until it has finished,
+      # and fails the job if it did not succeed within 900 seconds of starting.
+      - name: Free coverage runner disk
+        run: |
+          df -h /
+          reclaim_dir="$RUNNER_TEMP/coverage-disk-reclaim"
+          mkdir -p "$reclaim_dir"
+          date +%s >"$reclaim_dir/started"
+          nohup bash -c '
+            sudo rm -rf \
+              /usr/local/lib/android \
+              /usr/share/dotnet \
+              /opt/ghc \
+              /usr/local/.ghcup
+            printf "%s\n" "$?" >"$1/status.partial"
+            mv "$1/status.partial" "$1/status"
+          ' coverage-disk-reclaim "$reclaim_dir" </dev/null >"$reclaim_dir/log" 2>&1 &
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
         with:
           toolchain: 1.98.1
       - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae
-      - name: Free coverage runner disk
+      - name: Wait for coverage runner disk
         run: |
-          df -h /
-          sudo rm -rf \
-            /usr/local/lib/android \
-            /usr/share/dotnet \
-            /opt/ghc \
-            /usr/local/.ghcup
+          reclaim_dir="$RUNNER_TEMP/coverage-disk-reclaim"
+          reclaim_started="$(cat "$reclaim_dir/started" 2>/dev/null || true)"
+          if [[ ! "$reclaim_started" =~ ^[0-9]+$ ]]; then
+            echo "::error::coverage runner disk reclamation start time is missing or invalid"
+            exit 1
+          fi
+          reclaim_deadline=$((reclaim_started + 900))
+          while [[ ! -f "$reclaim_dir/status" ]] && (( $(date +%s) < reclaim_deadline )); do
+            sleep 1
+          done
+          cat "$reclaim_dir/log"
+          if [[ ! -f "$reclaim_dir/status" ]]; then
+            echo "::error::coverage runner disk reclamation did not finish within 900 seconds of starting"
+            exit 1
+          fi
+          reclaim_status="$(cat "$reclaim_dir/status")"
+          if [[ "$reclaim_status" != 0 ]]; then
+            echo "::error::coverage runner disk reclamation failed with status $reclaim_status"
+            exit 1
+          fi
           df -h /
       - name: Install cargo-tarpaulin
         run: bash tools/ci_cargo_retry.sh cargo install cargo-tarpaulin --version 0.35.4 --locked
@@ -801,7 +834,9 @@ jobs:
   #
   # Verifies the exochain binary compiles on all target platforms.
   # macOS also exercises native private-file custody; Gates 14-15 cover the
-  # broader node integration tests.
+  # broader node integration tests. The native macOS repository inventory
+  # builds the dev profile, which shares no artifacts with these release
+  # steps, so it runs in parallel in cross-platform-macos-inventory below.
   # -----------------------------------------------------------------------
   cross-platform:
     name: "Gate 16 — Cross-Platform Build (${{ matrix.target }})"
@@ -835,19 +870,37 @@ jobs:
         env:
           CARGO_INCREMENTAL: "0"
         run: cargo test --release --locked -p exochain-node --bin exochain --target ${{ matrix.target }} macos_
-      - name: Verify native macOS repository inventory
-        if: runner.os == 'macOS'
-        env:
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-        run: bash tools/test_repo_truth.sh
       - name: Upload binary artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: exochain-${{ matrix.target }}
           path: target/gate16-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}/${{ matrix.target }}/release/exochain
           retention-days: 30
+
+  # Gate 16 native macOS repository inventory. tools/test_repo_truth.sh checks
+  # the README macOS test inventory against `cargo test --workspace -- --list`
+  # on a native macOS host; all-gates requires this job.
+  cross-platform-macos-inventory:
+    name: "Gate 16 — Native macOS Repository Inventory"
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+        with:
+          toolchain: 1.98.1
+      - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae
+        with:
+          key: gate16-macos-inventory-${{ runner.os }}-${{ runner.arch }}
+      - name: Require a native macOS host
+        run: |
+          printf 'Inventory host: %s %s\n' "$(uname -s)" "$(uname -m)"
+          [[ "$(uname -s)" == Darwin ]]
+      - name: Verify native macOS repository inventory
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: bash tools/test_repo_truth.sh
 
   # -----------------------------------------------------------------------
   # Gate 17: 0dentity Module Coverage (≥ 80% line coverage)
@@ -1184,6 +1237,7 @@ jobs:
       - consensus-integration
       - state-sync-integration
       - cross-platform
+      - cross-platform-macos-inventory
       - zerodentity-coverage
       - root-genesis-coverage
       - root-genesis-portal-coverage

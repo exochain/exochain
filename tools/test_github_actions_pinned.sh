@@ -124,7 +124,7 @@ def ci_contract?(root, action)
   jobs = root.fetch("jobs")
   expected = %w[build test-debug test-release coverage lint deny doc machete integration-tests
     integration-tests-db consensus-integration state-sync-integration cross-platform
-    zerodentity-coverage root-genesis-coverage root-genesis-portal-coverage
+    cross-platform-macos-inventory zerodentity-coverage root-genesis-coverage root-genesis-portal-coverage
     build-wasm unaudited-feature-matrix private-file-windows hygiene audit]
   expected_with = expected.to_h do |name|
     options = {"toolchain" => "1.98.1"}
@@ -244,7 +244,7 @@ warn "rejected #{mutations.length} formatter contract mutations"
 
 # The contract must reject each realistic weakening before it inspects source.
 fixture_jobs = ("build test-debug test-release test coverage lint deny doc machete integration-tests integration-tests-db " \
-  "consensus-integration state-sync-integration cross-platform zerodentity-coverage " \
+  "consensus-integration state-sync-integration cross-platform cross-platform-macos-inventory zerodentity-coverage " \
   "root-genesis-coverage root-genesis-portal-coverage build-wasm unaudited-feature-matrix " \
   "private-file-windows format sbom msrv hygiene audit all-gates").split.to_h do |name|
   with = {"toolchain" => "1.98.1"}
@@ -301,6 +301,12 @@ ci_mutations = [
   ->(x) { x["jobs"]["format"]["steps"][0]["with"]["toolchain"] = "nightly" },
   ->(x) { x["jobs"]["sbom"]["steps"][0]["with"]["toolchain"] = "stable" },
   ->(x) { x["jobs"]["msrv"]["steps"][0]["with"]["toolchain"] = "stable" },
+  ->(x) { x["jobs"]["cross-platform-macos-inventory"]["steps"][0]["with"]["toolchain"] = "stable" },
+  ->(x) { x["jobs"]["cross-platform-macos-inventory"]["steps"][0]["with"]["targets"] = "x86_64-apple-darwin" },
+  ->(x) { x["jobs"]["cross-platform-macos-inventory"]["steps"][0]["uses"] = "dtolnay/rust-toolchain@master" },
+  ->(x) { x["jobs"]["cross-platform-macos-inventory"]["steps"] << x["jobs"]["cross-platform-macos-inventory"]["steps"][0].dup },
+  ->(x) { x["jobs"]["cross-platform-macos-inventory"]["steps"].shift },
+  ->(x) { x["jobs"]["all-gates"]["needs"].delete("cross-platform-macos-inventory") },
   ->(x) { x["jobs"]["hygiene"]["if"] = "false" },
   ->(x) { x["jobs"]["hygiene"]["steps"].first["if"] = "false" },
   ->(x) { x["jobs"]["hygiene"]["steps"].first["with"]["toolchain"] = "stable" },

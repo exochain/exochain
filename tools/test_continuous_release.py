@@ -23,7 +23,7 @@ WORKSPACE_TEST_JOBS = {
 INDEPENDENT_BUILD_JOBS = (
     "coverage", "sbom", "integration-tests", "integration-tests-db",
     "consensus-integration", "state-sync-integration", "cross-platform",
-    "zerodentity-coverage", "root-genesis-coverage", "root-genesis-portal-coverage",
+    "cross-platform-macos-inventory", "zerodentity-coverage", "root-genesis-coverage", "root-genesis-portal-coverage",
     "unaudited-feature-matrix",
 )
 

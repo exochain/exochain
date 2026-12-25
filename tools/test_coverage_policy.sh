@@ -158,6 +158,44 @@ for preinstalled_path in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/
   grep -F "$preinstalled_path" <<<"$coverage_gate_block" >/dev/null \
     || fail "coverage gate disk cleanup must remove $preinstalled_path"
 done
+reclaim_order="$(
+  awk '
+    /- name: Free coverage runner disk$/ { print "free" }
+    /- name: Wait for coverage runner disk$/ { print "wait" }
+    /- name: Install cargo-tarpaulin$/ { print "install" }
+    /- name: Run coverage$/ { print "run" }
+  ' <<<"$coverage_gate_block" | paste -sd' ' -
+)"
+[[ "$reclaim_order" == "free wait install run" ]] \
+  || fail "coverage gate must start disk reclamation and wait for it to finish before installing cargo-tarpaulin or instrumenting (got: $reclaim_order)"
+grep -F 'date +%s >"$reclaim_dir/started"' <<<"$coverage_gate_block" >/dev/null \
+  || fail "coverage gate must record when disk reclamation started"
+grep -F 'reclaim_deadline=$((reclaim_started + 900))' <<<"$coverage_gate_block" >/dev/null \
+  || fail "coverage gate must bound disk reclamation to 900 seconds from its start"
+grep -F 'while [[ ! -f "$reclaim_dir/status" ]] && (( $(date +%s) < reclaim_deadline )); do' <<<"$coverage_gate_block" >/dev/null \
+  || fail "coverage gate must stop waiting for disk reclamation at its deadline"
+grep -F 'reclaim_status="$(cat "$reclaim_dir/status")"' <<<"$coverage_gate_block" >/dev/null \
+  || fail "coverage gate must read the disk reclamation exit status"
+
+# Each disk reclamation failure branch must exist exactly once and end the job.
+require_fatal_branch() {
+  local header="$1" reason="$2" branch
+  branch="$(
+    awk -v header="$header" '
+      !inside && index($0, header) { inside = 1; count++; next }
+      inside && $1 == "fi" { inside = 0; next }
+      inside { print }
+      END { if (count != 1 || inside) exit 1 }
+    ' <<<"$coverage_gate_block"
+  )" || fail "$reason"
+  grep -Eq '^[[:space:]]*exit 1$' <<<"$branch" || fail "$reason"
+}
+require_fatal_branch 'if [[ ! "$reclaim_started" =~ ^[0-9]+$ ]]; then' \
+  "coverage gate must exit 1 when the disk reclamation start time is missing or invalid"
+require_fatal_branch 'if [[ ! -f "$reclaim_dir/status" ]]; then' \
+  "coverage gate must exit 1 when disk reclamation does not finish"
+require_fatal_branch 'if [[ "$reclaim_status" != 0 ]]; then' \
+  "coverage gate must exit 1 when disk reclamation fails"
 grep -F 'CARGO_INCREMENTAL: "0"' <<<"$coverage_gate_block" >/dev/null \
   || fail "coverage gate must disable incremental artifacts"
 grep -F 'CARGO_PROFILE_TEST_DEBUG: "0"' <<<"$coverage_gate_block" >/dev/null \
