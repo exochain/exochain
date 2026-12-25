@@ -13057,7 +13057,7 @@ mod tests {
         assert!(parsed.receipt.verify_id().unwrap());
         parsed
             .receipt
-            .verify_signed_payload(&validator_keypair().public_key())
+            .verify_signed_payload(validator_keypair().public_key())
             .expect("denial receipt signature must verify");
         assert_eq!(
             parsed.receipt_hash,
@@ -13122,7 +13122,7 @@ mod tests {
         }
         assert!(
             signature_tampered
-                .verify_signed_payload(&validator_keypair().public_key())
+                .verify_signed_payload(validator_keypair().public_key())
                 .is_err(),
             "changing the signature must fail verification"
         );
@@ -13377,7 +13377,7 @@ mod tests {
         assert!(parsed.receipt.verify_id().unwrap());
         parsed
             .receipt
-            .verify_signed_payload(&validator_keypair().public_key())
+            .verify_signed_payload(validator_keypair().public_key())
             .expect("denial receipt signature must verify after anchor failure");
         assert_eq!(state.registry.lock().unwrap().receipt_count(), 1);
         assert_eq!(
@@ -13392,6 +13392,676 @@ mod tests {
         assert!(
             finality_store.lock().is_err(),
             "anchor failure must leave the finality store unusable"
+        );
+    }
+
+    fn poison_finality_store(finality_store: &Arc<Mutex<crate::store::SqliteDagStore>>) {
+        let poison = Arc::clone(finality_store);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = poison.lock().unwrap();
+            panic!("poison finality store for outage simulation");
+        }));
+        assert!(
+            finality_store.lock().is_err(),
+            "outage simulation must leave finality store mutex poisoned"
+        );
+    }
+
+    async fn issue_durable_credential_via_route(
+        state: &Arc<AvcApiState>,
+        credential: &AutonomousVolitionCredential,
+    ) {
+        let body = serde_json::to_vec(&IssueRequest {
+            credential: credential.clone(),
+        })
+        .unwrap();
+        let response = avc_router(Arc::clone(state))
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/avc/issue")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    async fn revoke_durable_credential_via_route(
+        state: &Arc<AvcApiState>,
+        revocation: &AvcRevocation,
+    ) {
+        let body = serde_json::to_vec(&RevokeRequest {
+            revocation: revocation.clone(),
+        })
+        .unwrap();
+        let response = avc_router(Arc::clone(state))
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/avc/revoke")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    async fn post_general_emit_bytes(
+        state: &Arc<AvcApiState>,
+        body: &[u8],
+    ) -> axum::response::Response {
+        avc_router(Arc::clone(state))
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/avc/receipts/emit")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    fn denied_general_emit_request_bytes(credential: AutonomousVolitionCredential) -> Vec<u8> {
+        let mut action = baseline_action(Did::new("did:exo:agent").unwrap());
+        action.requested_permission = Permission::Write;
+        let request = AvcValidationRequest {
+            credential,
+            action: Some(action),
+            now: Timestamp::new(1_500_000, 0),
+        };
+        serde_json::to_vec(&EmitReceiptRequest {
+            subject_signature: sign_action(&request, &subject_keypair()),
+            validation: request,
+            subject_public_key: None,
+        })
+        .unwrap()
+    }
+
+    async fn setup_revoked_lynk_credential_durably(
+        state: &Arc<AvcApiState>,
+    ) -> LlmUsageReceiptEmitRequest {
+        let credential = lynk_credential();
+        let credential_id = credential.id().unwrap();
+        issue_durable_credential_via_route(state, &credential).await;
+        let kp = issuer_keypair();
+        let revocation = revoke_avc(
+            credential_id,
+            Did::new("did:exo:issuer").unwrap(),
+            AvcRevocationReason::IssuerRevoked,
+            Timestamp::new(1_100_000, 0),
+            |bytes| kp.sign(bytes),
+        )
+        .unwrap();
+        revoke_durable_credential_via_route(state, &revocation).await;
+        lynk_emit_request_for_evidence(
+            credential,
+            lynk_usage_evidence(LlmUsageCustodyMode::ReceiptMinimized),
+        )
+    }
+
+    #[tokio::test]
+    async fn durable_receipt_emit_previously_anchored_deny_replays_403_during_outage_and_recovers_without_duplicate_anchor()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let (state1, finality_store1) = durable_finality_state(dir.path()).await;
+        let credential = baseline_credential();
+        issue_durable_credential_via_route(&state1, &credential).await;
+        let body = denied_general_emit_request_bytes(credential);
+
+        // 1. Initial anchored denial returns HTTP 200 and commits height 1.
+        let initial = post_general_emit_bytes(&state1, &body).await;
+        assert_eq!(initial.status(), StatusCode::OK);
+        let initial_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(initial).await).unwrap();
+        assert_eq!(initial_parsed.validation.decision, AvcDecision::Deny);
+        assert_eq!(initial_parsed.receipt.decision, AvcDecision::Deny);
+        assert_eq!(initial_parsed.receipt.previous_receipt_hash, None);
+        assert!(initial_parsed.receipt.verify_id().unwrap());
+        initial_parsed
+            .receipt
+            .verify_signed_payload(validator_keypair().public_key())
+            .expect("initial anchored denial signature must verify");
+        let original_finality_hash = initial_parsed
+            .exochain_finality_hash
+            .clone()
+            .expect("initial anchored denial must carry finality hash");
+        assert_eq!(initial_parsed.exochain_finality_height, Some(1));
+        let original_finality_receipt_hash = initial_parsed
+            .exochain_finality_receipt_hash
+            .clone()
+            .expect("initial anchored denial must carry finality receipt hash");
+        assert_eq!(
+            finality_store1
+                .lock()
+                .unwrap()
+                .committed_height_value()
+                .unwrap(),
+            1
+        );
+        assert_eq!(state1.registry.lock().unwrap().receipt_count(), 1);
+        assert_eq!(
+            state1.registry.lock().unwrap().receipt_chain_head(),
+            Some(initial_parsed.receipt.receipt_id)
+        );
+        drop(state1);
+        drop(finality_store1);
+
+        // 2. Restart during an anchoring outage: replay returns HTTP 403 because
+        // finality is unavailable on this response (not "never anchored").
+        let (state2, finality_store2) = durable_finality_state(dir.path()).await;
+        poison_finality_store(&finality_store2);
+        let outage_replay = post_general_emit_bytes(&state2, &body).await;
+        assert_eq!(outage_replay.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            outage_replay
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        let outage_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(outage_replay).await).unwrap();
+        assert_eq!(outage_parsed.validation.decision, AvcDecision::Deny);
+        assert_eq!(outage_parsed.receipt, initial_parsed.receipt);
+        assert_eq!(outage_parsed.receipt_hash, initial_parsed.receipt_hash);
+        assert!(outage_parsed.exochain_finality_hash.is_none());
+        assert!(outage_parsed.exochain_finality_height.is_none());
+        assert!(outage_parsed.exochain_finality_receipt_hash.is_none());
+        assert_eq!(state2.registry.lock().unwrap().receipt_count(), 1);
+        assert_eq!(
+            state2.registry.lock().unwrap().receipt_chain_head(),
+            Some(initial_parsed.receipt.receipt_id)
+        );
+        drop(state2);
+        drop(finality_store2);
+
+        // 3. Restart after recovery: replay returns HTTP 200 with the exact same
+        // signed receipt, chain position, denial decision, and finality height (no duplicate anchor).
+        let (state3, finality_store3) = durable_finality_state(dir.path()).await;
+        let recovered = post_general_emit_bytes(&state3, &body).await;
+        assert_eq!(recovered.status(), StatusCode::OK);
+        let recovered_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(recovered).await).unwrap();
+        assert_eq!(recovered_parsed.validation.decision, AvcDecision::Deny);
+        assert_eq!(recovered_parsed.receipt, initial_parsed.receipt);
+        assert_eq!(recovered_parsed.receipt_hash, initial_parsed.receipt_hash);
+        assert_eq!(
+            recovered_parsed.exochain_finality_hash.as_deref(),
+            Some(original_finality_hash.as_str())
+        );
+        assert_eq!(recovered_parsed.exochain_finality_height, Some(1));
+        assert_eq!(
+            recovered_parsed.exochain_finality_receipt_hash.as_deref(),
+            Some(original_finality_receipt_hash.as_str())
+        );
+        assert_eq!(
+            finality_store3
+                .lock()
+                .unwrap()
+                .committed_height_value()
+                .unwrap(),
+            1,
+            "recovery replay must not create a duplicate finality anchor"
+        );
+        assert_eq!(state3.registry.lock().unwrap().receipt_count(), 1);
+        assert_eq!(
+            state3.registry.lock().unwrap().receipt_chain_head(),
+            Some(initial_parsed.receipt.receipt_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn durable_receipt_emit_failed_first_anchor_persists_across_restart_and_recovers_without_duplicate_anchor()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let (state1, finality_store1) = durable_finality_state(dir.path()).await;
+        let credential = baseline_credential();
+        issue_durable_credential_via_route(&state1, &credential).await;
+        let body = denied_general_emit_request_bytes(credential);
+
+        // 1. First attempt fails to anchor -> HTTP 403 with signed denial receipt persisted durably.
+        poison_finality_store(&finality_store1);
+        let first = post_general_emit_bytes(&state1, &body).await;
+        assert_eq!(first.status(), StatusCode::FORBIDDEN);
+        let first_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(first).await).unwrap();
+        assert_eq!(first_parsed.validation.decision, AvcDecision::Deny);
+        assert_eq!(first_parsed.receipt.decision, AvcDecision::Deny);
+        assert_eq!(first_parsed.receipt.previous_receipt_hash, None);
+        assert!(first_parsed.exochain_finality_hash.is_none());
+        assert!(first_parsed.exochain_finality_height.is_none());
+        assert!(first_parsed.exochain_finality_receipt_hash.is_none());
+        assert!(first_parsed.receipt.verify_id().unwrap());
+        first_parsed
+            .receipt
+            .verify_signed_payload(validator_keypair().public_key())
+            .expect("unanchored denial receipt signature must verify");
+        assert_eq!(state1.registry.lock().unwrap().receipt_count(), 1);
+        drop(state1);
+        drop(finality_store1);
+
+        // 2. Restart with healthy durable storage: receipt is already persisted and unanchored.
+        let (state2, finality_store2) = durable_finality_state(dir.path()).await;
+        assert_eq!(state2.registry.lock().unwrap().receipt_count(), 1);
+        assert_eq!(
+            state2.registry.lock().unwrap().receipt_chain_head(),
+            Some(first_parsed.receipt.receipt_id)
+        );
+        assert_eq!(
+            state2
+                .registry
+                .lock()
+                .unwrap()
+                .get_receipt(&first_parsed.receipt.receipt_id),
+            Some(first_parsed.receipt.clone())
+        );
+        assert_eq!(
+            finality_store2
+                .lock()
+                .unwrap()
+                .committed_height_value()
+                .unwrap(),
+            0
+        );
+
+        // Replay anchors the existing signed receipt once -> HTTP 200 at height 1.
+        let recovered = post_general_emit_bytes(&state2, &body).await;
+        assert_eq!(recovered.status(), StatusCode::OK);
+        let recovered_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(recovered).await).unwrap();
+        assert_eq!(recovered_parsed.validation.decision, AvcDecision::Deny);
+        assert_eq!(recovered_parsed.receipt, first_parsed.receipt);
+        assert_eq!(recovered_parsed.receipt_hash, first_parsed.receipt_hash);
+        let anchored_hash = recovered_parsed
+            .exochain_finality_hash
+            .clone()
+            .expect("recovered denial must carry finality hash");
+        assert_eq!(recovered_parsed.exochain_finality_height, Some(1));
+        assert_eq!(
+            finality_store2
+                .lock()
+                .unwrap()
+                .committed_height_value()
+                .unwrap(),
+            1
+        );
+        drop(state2);
+        drop(finality_store2);
+
+        // 3. Another restart and replay must keep the same receipt and not duplicate the anchor.
+        let (state3, finality_store3) = durable_finality_state(dir.path()).await;
+        let second_replay = post_general_emit_bytes(&state3, &body).await;
+        assert_eq!(second_replay.status(), StatusCode::OK);
+        let second_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(second_replay).await).unwrap();
+        assert_eq!(second_parsed.receipt, first_parsed.receipt);
+        assert_eq!(
+            second_parsed.exochain_finality_hash.as_deref(),
+            Some(anchored_hash.as_str())
+        );
+        assert_eq!(second_parsed.exochain_finality_height, Some(1));
+        assert_eq!(
+            finality_store3
+                .lock()
+                .unwrap()
+                .committed_height_value()
+                .unwrap(),
+            1,
+            "subsequent replay must not duplicate the finality anchor"
+        );
+        assert_eq!(state3.registry.lock().unwrap().receipt_count(), 1);
+        assert_eq!(
+            state3.registry.lock().unwrap().receipt_chain_head(),
+            Some(first_parsed.receipt.receipt_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn durable_llm_usage_emit_previously_anchored_deny_replays_403_during_outage_and_recovers_without_duplicate_anchor()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let (state1, finality_store1) = durable_finality_state(dir.path()).await;
+        let request = setup_revoked_lynk_credential_durably(&state1).await;
+
+        // 1. Initial anchored denial on the LLM-usage emit route -> HTTP 200 at height 1.
+        let initial = post_lynk_emit_request(avc_router(Arc::clone(&state1)), &request).await;
+        assert_eq!(initial.status(), StatusCode::OK);
+        let initial_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(initial).await).unwrap();
+        assert_eq!(initial_parsed.validation.decision, AvcDecision::Deny);
+        assert_eq!(initial_parsed.receipt.decision, AvcDecision::Deny);
+        assert_eq!(initial_parsed.receipt.previous_receipt_hash, None);
+        assert!(initial_parsed.lynk_response_attestation.is_none());
+        assert!(initial_parsed.receipt.verify_id().unwrap());
+        initial_parsed
+            .receipt
+            .verify_signed_payload(validator_keypair().public_key())
+            .expect("initial anchored LLM-usage denial signature must verify");
+        let original_finality_hash = initial_parsed
+            .exochain_finality_hash
+            .clone()
+            .expect("initial anchored LLM-usage denial must carry finality hash");
+        assert_eq!(initial_parsed.exochain_finality_height, Some(1));
+        let original_finality_receipt_hash = initial_parsed
+            .exochain_finality_receipt_hash
+            .clone()
+            .expect("initial anchored LLM-usage denial must carry finality receipt hash");
+        assert_eq!(
+            finality_store1
+                .lock()
+                .unwrap()
+                .committed_height_value()
+                .unwrap(),
+            1
+        );
+        assert_eq!(state1.registry.lock().unwrap().receipt_count(), 1);
+        drop(state1);
+        drop(finality_store1);
+
+        // 2. Restart during an anchoring outage -> HTTP 403 with unchanged signed receipt.
+        let (state2, finality_store2) = durable_finality_state(dir.path()).await;
+        poison_finality_store(&finality_store2);
+        let outage_replay = post_lynk_emit_request(avc_router(Arc::clone(&state2)), &request).await;
+        assert_eq!(outage_replay.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            outage_replay
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        let outage_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(outage_replay).await).unwrap();
+        assert_eq!(outage_parsed.validation.decision, AvcDecision::Deny);
+        assert_eq!(outage_parsed.receipt, initial_parsed.receipt);
+        assert_eq!(outage_parsed.receipt_hash, initial_parsed.receipt_hash);
+        assert!(outage_parsed.exochain_finality_hash.is_none());
+        assert!(outage_parsed.exochain_finality_height.is_none());
+        assert!(outage_parsed.exochain_finality_receipt_hash.is_none());
+        assert!(outage_parsed.lynk_response_attestation.is_none());
+        assert_eq!(state2.registry.lock().unwrap().receipt_count(), 1);
+        assert_eq!(
+            state2.registry.lock().unwrap().receipt_chain_head(),
+            Some(initial_parsed.receipt.receipt_id)
+        );
+        drop(state2);
+        drop(finality_store2);
+
+        // 3. Restart after recovery -> HTTP 200, unchanged receipt, no duplicate anchor.
+        let (state3, finality_store3) = durable_finality_state(dir.path()).await;
+        let recovered = post_lynk_emit_request(avc_router(Arc::clone(&state3)), &request).await;
+        assert_eq!(recovered.status(), StatusCode::OK);
+        let recovered_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(recovered).await).unwrap();
+        assert_eq!(recovered_parsed.validation.decision, AvcDecision::Deny);
+        assert_eq!(recovered_parsed.receipt, initial_parsed.receipt);
+        assert_eq!(recovered_parsed.receipt_hash, initial_parsed.receipt_hash);
+        assert_eq!(
+            recovered_parsed.exochain_finality_hash.as_deref(),
+            Some(original_finality_hash.as_str())
+        );
+        assert_eq!(recovered_parsed.exochain_finality_height, Some(1));
+        assert_eq!(
+            recovered_parsed.exochain_finality_receipt_hash.as_deref(),
+            Some(original_finality_receipt_hash.as_str())
+        );
+        assert_eq!(
+            finality_store3
+                .lock()
+                .unwrap()
+                .committed_height_value()
+                .unwrap(),
+            1,
+            "LLM-usage recovery replay must not create a duplicate finality anchor"
+        );
+        assert_eq!(state3.registry.lock().unwrap().receipt_count(), 1);
+        assert_eq!(
+            state3.registry.lock().unwrap().receipt_chain_head(),
+            Some(initial_parsed.receipt.receipt_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn durable_llm_usage_emit_failed_first_anchor_persists_across_restart_and_recovers_without_duplicate_anchor()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let (state1, finality_store1) = durable_finality_state(dir.path()).await;
+        let request = setup_revoked_lynk_credential_durably(&state1).await;
+
+        // 1. First attempt fails to anchor -> HTTP 403 with signed denial receipt persisted durably.
+        poison_finality_store(&finality_store1);
+        let first = post_lynk_emit_request(avc_router(Arc::clone(&state1)), &request).await;
+        assert_eq!(first.status(), StatusCode::FORBIDDEN);
+        let first_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(first).await).unwrap();
+        assert_eq!(first_parsed.validation.decision, AvcDecision::Deny);
+        assert_eq!(first_parsed.receipt.decision, AvcDecision::Deny);
+        assert_eq!(first_parsed.receipt.previous_receipt_hash, None);
+        assert!(first_parsed.exochain_finality_hash.is_none());
+        assert!(first_parsed.exochain_finality_height.is_none());
+        assert!(first_parsed.exochain_finality_receipt_hash.is_none());
+        assert!(first_parsed.lynk_response_attestation.is_none());
+        assert!(first_parsed.receipt.verify_id().unwrap());
+        first_parsed
+            .receipt
+            .verify_signed_payload(validator_keypair().public_key())
+            .expect("unanchored LLM-usage denial signature must verify");
+        assert_eq!(state1.registry.lock().unwrap().receipt_count(), 1);
+        drop(state1);
+        drop(finality_store1);
+
+        // 2. Restart with healthy durable storage: receipt survived restart unanchored.
+        let (state2, finality_store2) = durable_finality_state(dir.path()).await;
+        assert_eq!(state2.registry.lock().unwrap().receipt_count(), 1);
+        assert_eq!(
+            state2.registry.lock().unwrap().receipt_chain_head(),
+            Some(first_parsed.receipt.receipt_id)
+        );
+        assert_eq!(
+            state2
+                .registry
+                .lock()
+                .unwrap()
+                .get_receipt(&first_parsed.receipt.receipt_id),
+            Some(first_parsed.receipt.clone())
+        );
+        assert_eq!(
+            finality_store2
+                .lock()
+                .unwrap()
+                .committed_height_value()
+                .unwrap(),
+            0
+        );
+
+        // Replay anchors the persisted signed denial receipt once -> HTTP 200 at height 1.
+        let recovered = post_lynk_emit_request(avc_router(Arc::clone(&state2)), &request).await;
+        assert_eq!(recovered.status(), StatusCode::OK);
+        let recovered_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(recovered).await).unwrap();
+        assert_eq!(recovered_parsed.validation.decision, AvcDecision::Deny);
+        assert_eq!(recovered_parsed.receipt, first_parsed.receipt);
+        assert_eq!(recovered_parsed.receipt_hash, first_parsed.receipt_hash);
+        let anchored_hash = recovered_parsed
+            .exochain_finality_hash
+            .clone()
+            .expect("recovered LLM-usage denial must carry finality hash");
+        assert_eq!(recovered_parsed.exochain_finality_height, Some(1));
+        assert_eq!(
+            finality_store2
+                .lock()
+                .unwrap()
+                .committed_height_value()
+                .unwrap(),
+            1
+        );
+        drop(state2);
+        drop(finality_store2);
+
+        // 3. Another restart and replay must keep the same receipt and not duplicate the anchor.
+        let (state3, finality_store3) = durable_finality_state(dir.path()).await;
+        let second_replay = post_lynk_emit_request(avc_router(Arc::clone(&state3)), &request).await;
+        assert_eq!(second_replay.status(), StatusCode::OK);
+        let second_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(second_replay).await).unwrap();
+        assert_eq!(second_parsed.receipt, first_parsed.receipt);
+        assert_eq!(
+            second_parsed.exochain_finality_hash.as_deref(),
+            Some(anchored_hash.as_str())
+        );
+        assert_eq!(second_parsed.exochain_finality_height, Some(1));
+        assert_eq!(
+            finality_store3
+                .lock()
+                .unwrap()
+                .committed_height_value()
+                .unwrap(),
+            1,
+            "subsequent LLM-usage replay must not duplicate the finality anchor"
+        );
+        assert_eq!(state3.registry.lock().unwrap().receipt_count(), 1);
+        assert_eq!(
+            state3.registry.lock().unwrap().receipt_chain_head(),
+            Some(first_parsed.receipt.receipt_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn unanchored_deny_403_consumer_contract_fixture_matches_initial_and_replay_responses() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../fixtures/lynk/unanchored_deny_403_consumer_contract_v1.json"
+        ))
+        .expect("consumer contract fixture must be valid JSON");
+
+        assert_eq!(fixture["schema_version"], 1);
+        assert_eq!(fixture["http_status"], 403);
+        assert_eq!(fixture["content_type"], "application/json");
+        assert_eq!(
+            fixture["contract_guarantees"]["provider_output_released"],
+            false
+        );
+        assert_eq!(fixture["contract_guarantees"]["allow_granted"], false);
+        assert_eq!(
+            fixture["contract_guarantees"]["anchored_receipt_claimed"],
+            false
+        );
+        assert_eq!(
+            fixture["contract_guarantees"]["durable_denial_evidence_returned"],
+            true
+        );
+        assert_eq!(
+            fixture["contract_guarantees"]["finality_unavailable_on_this_response_only"],
+            true
+        );
+        assert_eq!(
+            fixture["contract_guarantees"]["implies_never_anchored"],
+            false
+        );
+        assert_eq!(fixture["client_followup"]["changed_in_this_pr"], false);
+        assert_eq!(
+            fixture["client_followup"]["existing_client_path"],
+            "packages/exochain-llm-proxy/src/receipt.ts"
+        );
+
+        let initial_fixture: EmitReceiptResponse =
+            serde_json::from_value(fixture["initial_response"]["body"].clone())
+                .expect("initial_response body must deserialize as EmitReceiptResponse");
+        let replay_fixture: EmitReceiptResponse =
+            serde_json::from_value(fixture["replay_response"]["body"].clone())
+                .expect("replay_response body must deserialize as EmitReceiptResponse");
+
+        assert_eq!(fixture["initial_response"]["http_status"], 403);
+        assert_eq!(fixture["replay_response"]["http_status"], 403);
+        assert_eq!(initial_fixture.receipt.decision, AvcDecision::Deny);
+        assert_eq!(initial_fixture.validation.decision, AvcDecision::Deny);
+        assert!(initial_fixture.exochain_finality_hash.is_none());
+        assert!(initial_fixture.exochain_finality_height.is_none());
+        assert!(initial_fixture.exochain_finality_receipt_hash.is_none());
+        assert!(initial_fixture.lynk_response_attestation.is_none());
+        assert!(initial_fixture.action_response_attestation.is_none());
+        assert_eq!(replay_fixture.receipt, initial_fixture.receipt);
+        assert_eq!(replay_fixture.receipt_hash, initial_fixture.receipt_hash);
+        assert!(replay_fixture.exochain_finality_hash.is_none());
+        assert!(replay_fixture.exochain_finality_height.is_none());
+        assert!(replay_fixture.exochain_finality_receipt_hash.is_none());
+
+        // Cross-check the contract against live initial and replay HTTP 403 responses.
+        let dir = tempfile::tempdir().unwrap();
+        let (state, finality_store) = durable_finality_state(dir.path()).await;
+        let request = setup_revoked_lynk_credential_durably(&state).await;
+        poison_finality_store(&finality_store);
+
+        let live_initial = post_lynk_emit_request(avc_router(Arc::clone(&state)), &request).await;
+        assert_eq!(live_initial.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            live_initial
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        let live_initial_json: serde_json::Value =
+            serde_json::from_slice(&read_body(live_initial).await).unwrap();
+        let live_initial_parsed: EmitReceiptResponse =
+            serde_json::from_value(live_initial_json.clone()).unwrap();
+
+        let live_replay = post_lynk_emit_request(avc_router(Arc::clone(&state)), &request).await;
+        assert_eq!(live_replay.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            live_replay
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        let live_replay_json: serde_json::Value =
+            serde_json::from_slice(&read_body(live_replay).await).unwrap();
+        let live_replay_parsed: EmitReceiptResponse =
+            serde_json::from_value(live_replay_json.clone()).unwrap();
+
+        for (label, json, parsed) in [
+            ("initial", &live_initial_json, &live_initial_parsed),
+            ("replay", &live_replay_json, &live_replay_parsed),
+        ] {
+            assert_eq!(parsed.receipt.decision, AvcDecision::Deny, "{label}");
+            assert_eq!(parsed.validation.decision, AvcDecision::Deny, "{label}");
+            assert!(
+                json.get("exochain_finality_hash").is_none(),
+                "{label} must omit exochain_finality_hash when unanchored"
+            );
+            assert!(
+                json.get("exochain_finality_height").is_none(),
+                "{label} must omit exochain_finality_height when unanchored"
+            );
+            assert!(
+                json.get("exochain_finality_receipt_hash").is_none(),
+                "{label} must omit exochain_finality_receipt_hash when unanchored"
+            );
+            assert!(
+                json.get("lynk_response_attestation").is_none(),
+                "{label} must not attach an allow response attestation"
+            );
+            assert!(
+                json.get("provider_output").is_none(),
+                "{label} must not release provider output"
+            );
+            assert!(parsed.receipt.verify_id().unwrap(), "{label}");
+            parsed
+                .receipt
+                .verify_signed_payload(validator_keypair().public_key())
+                .expect("live 403 denial receipt signature must verify");
+        }
+        assert_eq!(live_replay_parsed.receipt, live_initial_parsed.receipt);
+        assert_eq!(
+            live_replay_parsed.receipt_hash,
+            live_initial_parsed.receipt_hash
         );
     }
 

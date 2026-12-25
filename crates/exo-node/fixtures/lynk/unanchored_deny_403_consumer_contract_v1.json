@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "contract": "unanchored-deny-receipt-http-403",
+  "http_status": 403,
+  "content_type": "application/json",
+  "summary": "Structured HTTP 403 response returned by receipt emission routes when a Deny receipt is signed and stored durably without finality anchoring on this response.",
+  "contract_guarantees": {
+    "provider_output_released": false,
+    "allow_granted": false,
+    "anchored_receipt_claimed": false,
+    "durable_denial_evidence_returned": true,
+    "finality_unavailable_on_this_response_only": true,
+    "implies_never_anchored": false
+  },
+  "caller_expected_outcome": {
+    "how_to_obtain_denial_evidence": "Inspect HTTP 403 responses with content-type application/json, parse the JSON body as EmitReceiptResponse (or fetch the stored receipt by receipt_hash via the receipt lookup endpoint), and verify receipt_id and the validator signature before recording it as denial evidence.",
+    "how_to_treat_response": "Treat as durable refusal evidence only: never as allow, finality, or committed-output success, and do not release provider output.",
+    "preserve_earlier_verified_evidence": "A replay during an anchoring outage can return HTTP 403 with omitted finality fields even for a previously anchored Deny. Consumers must retain any earlier verified finality proof for the same receipt_id rather than downgrading it."
+  },
+  "client_followup": {
+    "existing_client_path": "packages/exochain-llm-proxy/src/receipt.ts",
+    "current_behavior": "Rejects any non-2xx HTTP response before parsing the JSON receipt body.",
+    "changed_in_this_pr": false,
+    "note": "Client-side parsing and retention of structured HTTP 403 denial receipts in the LYNK proxy client is tracked as a separate follow-up."
+  },
+  "initial_response": {
+    "http_status": 403,
+    "content_type": "application/json",
+    "provider_output_released": false,
+    "anchored_receipt_claimed": false,
+    "body": {
+      "receipt_hash": "1010101010101010101010101010101010101010101010101010101010101010",
+      "receipt": {
+        "schema_version": 1,
+        "receipt_id": [16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16],
+        "credential_id": [32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32],
+        "action_id": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+        "action_commitment_hash": [48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48],
+        "action_descriptor": {
+          "schema_version": 1,
+          "action_id": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+          "actor_did": "did:exo:agent",
+          "requested_permission": "Execute",
+          "tool": "exo.lynk.llm_usage.evidence.v1",
+          "target_did": null,
+          "data_class": "Internal",
+          "estimated_budget_minor_units": null,
+          "estimated_risk_bp": null,
+          "requires_human_approval": false,
+          "human_approval_present": false,
+          "action_name": "llm.usage.receipt.emit"
+        },
+        "action_descriptor_hash": [64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64],
+        "llm_usage_evidence_hash": [80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80],
+        "previous_receipt_hash": null,
+        "timestamp_provenance": "LocalHybridLogicalClock",
+        "external_timestamp_proof": null,
+        "validator_did": "did:exo:validator",
+        "decision": "Deny",
+        "reason_codes": ["Revoked"],
+        "created_at": { "physical_ms": 1700001, "logical": 0 },
+        "validation_hash": [96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96],
+        "signature": {
+          "Ed25519": [112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112]
+        }
+      },
+      "validation": {
+        "credential_id": [32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32],
+        "decision": "Deny",
+        "reason_codes": ["Revoked"],
+        "normalized_holder_did": "did:exo:agent",
+        "valid_until": { "physical_ms": 1800000, "logical": 0 },
+        "receipt": null
+      }
+    }
+  },
+  "replay_response": {
+    "http_status": 403,
+    "content_type": "application/json",
+    "provider_output_released": false,
+    "anchored_receipt_claimed": false,
+    "identical_receipt_and_chain_position": true,
+    "body": {
+      "receipt_hash": "1010101010101010101010101010101010101010101010101010101010101010",
+      "receipt": {
+        "schema_version": 1,
+        "receipt_id": [16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16],
+        "credential_id": [32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32],
+        "action_id": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+        "action_commitment_hash": [48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48],
+        "action_descriptor": {
+          "schema_version": 1,
+          "action_id": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+          "actor_did": "did:exo:agent",
+          "requested_permission": "Execute",
+          "tool": "exo.lynk.llm_usage.evidence.v1",
+          "target_did": null,
+          "data_class": "Internal",
+          "estimated_budget_minor_units": null,
+          "estimated_risk_bp": null,
+          "requires_human_approval": false,
+          "human_approval_present": false,
+          "action_name": "llm.usage.receipt.emit"
+        },
+        "action_descriptor_hash": [64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64],
+        "llm_usage_evidence_hash": [80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80],
+        "previous_receipt_hash": null,
+        "timestamp_provenance": "LocalHybridLogicalClock",
+        "external_timestamp_proof": null,
+        "validator_did": "did:exo:validator",
+        "decision": "Deny",
+        "reason_codes": ["Revoked"],
+        "created_at": { "physical_ms": 1700001, "logical": 0 },
+        "validation_hash": [96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96],
+        "signature": {
+          "Ed25519": [112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112]
+        }
+      },
+      "validation": {
+        "credential_id": [32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32],
+        "decision": "Deny",
+        "reason_codes": ["Revoked"],
+        "normalized_holder_did": "did:exo:agent",
+        "valid_until": { "physical_ms": 1800000, "logical": 0 },
+        "receipt": null
+      }
+    }
+  }
+}

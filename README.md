@@ -39,8 +39,8 @@ EXOCHAIN is a verifiable, privacy-preserving substrate enabling secure identity 
 |--------|-------|--------|
 | Rust crates | 33 | `cargo metadata --no-deps --format-version 1` |
 | Rust source files | 520 | `git ls-files 'crates/**/*.rs'` |
-| Workspace tests (Linux) | 6,830 listed | Measured with `cargo test --workspace -- --list` on this head |
-| Workspace tests (macOS) | 6,834 listed | Linux inventory plus four `target_os = "macos"` tests in `crates/exo-node/src/private_file.rs` |
+| Workspace tests (Linux) | 6,835 listed | Measured with `cargo test --workspace -- --list` on this head |
+| Workspace tests (macOS) | 6,839 listed | Linux inventory plus four `target_os = "macos"` tests in `crates/exo-node/src/private_file.rs` |
 | CI quality gates | 24 | `.github/workflows/ci.yml` numbered gates; required aggregator is separate |
 | Last verified published release | `v0.2.7` (observed `2026-10-09T00:42:24Z`; packages listed in snapshot) | [Publication snapshot](governance/releases/published-release-snapshot.json) |
 | License | Apache-2.0 for EXOCHAIN core primitives; commercial terms for Decision Forum, LegalDyne, CyberMedica, LiveSafe, and CrossChecked products | `governance/commercial-product-licensing.json`; product license files where present |
@@ -61,6 +61,7 @@ The `v0.2.7` GitHub Release states that each native archive contains 29 legacy `
 - **Threat model** covers 17 threats tracked: 17 implemented, 0 partial, 0 planned — see `governance/threat_matrix.md`
 - **Constitutional invariants** are enforced in the tested gatekeeper and decision-forum adjudication paths
 - **No floating-point arithmetic** — denied workspace-wide via `#[deny(clippy::float_arithmetic)]`
+- **Unanchored HTTP 403 denial receipts** — both receipt emission routes store a signed, chained denial receipt when no finality store is configured or when finality anchoring fails, and return HTTP 403 (`application/json`) with that receipt in the body (anchored denials return HTTP 200). An unanchored 403 Deny is durable denial evidence, not allow, finality, or committed-output success, and releases no provider output. HTTP 403 means finality is unavailable on that response, not "never anchored": a replay during an anchoring outage can return 403 even for a previously anchored Deny, so consumers must preserve earlier verified evidence. The consumer contract fixture for initial and replay 403 responses is `crates/exo-node/fixtures/lynk/unanchored_deny_403_consumer_contract_v1.json`. The existing LYNK proxy client (`packages/exochain-llm-proxy/src/receipt.ts`) rejects non-2xx responses before parsing the body; updating client handling to retain 403 denial evidence is a separate follow-up.
 - **Post-Quantum signatures** — NIST FIPS 204 ML-DSA-65 (CRYSTALS-Dilithium) via `ml-dsa` 0.1.0-rc.7, fully wired in `Signature::PostQuantum` and `Signature::Hybrid` with deterministic signing, tamper-rejection tests, proptest roundtrip coverage, and RUSTSEC-2025-0144 patch
 
 ### What is supported by design but not yet production-hardened
