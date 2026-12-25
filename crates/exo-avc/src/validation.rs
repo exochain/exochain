@@ -1498,6 +1498,307 @@ mod tests {
         let result = validate_avc(&baseline_request(child, ts(1_500_000)), &h.registry).unwrap();
 
         assert_eq!(result.decision, AvcDecision::Deny);
+        // A missing ancestor reports `Revoked` from the parent walk and
+        // `EmergencyStopUnknown` from the emergency-stop walk, which also
+        // cannot inherit stop references from an unloadable ancestor.
+        assert_eq!(
+            result.reason_codes,
+            vec![AvcReasonCode::Revoked, AvcReasonCode::EmergencyStopUnknown]
+        );
+    }
+
+    fn revoke_in_registry(h: &mut Harness, credential_id: Hash256) {
+        let revocation = revoke_avc(
+            credential_id,
+            did("issuer"),
+            AvcRevocationReason::IssuerRevoked,
+            ts(1_250_000),
+            |bytes| issuer_keypair().sign(bytes),
+        )
+        .unwrap();
+        h.registry.put_revocation(revocation).unwrap();
+    }
+
+    /// Register a linear delegation chain of `len` credentials. Index 0 is
+    /// the root; index `i` has exactly `i` ancestors.
+    fn register_linear_chain(h: &mut Harness, len: usize) -> Vec<AutonomousVolitionCredential> {
+        let mut chain: Vec<AutonomousVolitionCredential> = Vec::with_capacity(len);
+        for index in 0..len {
+            let parent_id = chain.last().map(|parent| parent.id().unwrap());
+            let credential = credential_with_parent(h, &format!("chain-{index}"), parent_id);
+            h.registry.put_credential(credential.clone()).unwrap();
+            chain.push(credential);
+        }
+        chain
+    }
+
+    fn validate_at_baseline(
+        h: &Harness,
+        credential: &AutonomousVolitionCredential,
+    ) -> AvcValidationResult {
+        validate_avc(
+            &baseline_request(credential.clone(), ts(1_500_000)),
+            &h.registry,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn parent_walk_allows_exactly_limit_ancestors_and_denies_one_more() {
+        let limit = usize::try_from(AVC_PARENT_REVOCATION_WALK_LIMIT).unwrap();
+        assert_eq!(limit, 32, "boundary test is pinned to a 32-ancestor walk");
+        let mut h = Harness::new();
+        let chain = register_linear_chain(&mut h, limit + 2);
+
+        // Exactly `limit` ancestors, ending in a registered, unrevoked root.
+        let at_limit = validate_at_baseline(&h, &chain[limit]);
+        assert_eq!(at_limit.decision, AvcDecision::Allow);
+        assert_eq!(at_limit.reason_codes, vec![AvcReasonCode::Valid]);
+
+        // One ancestor past the limit fails closed even though every
+        // ancestor is registered and unrevoked.
+        let past_limit = validate_at_baseline(&h, &chain[limit + 1]);
+        assert_eq!(past_limit.decision, AvcDecision::Deny);
+        assert_eq!(past_limit.reason_codes, vec![AvcReasonCode::Revoked]);
+    }
+
+    #[test]
+    fn parent_walk_reaches_revoked_root_exactly_at_limit() {
+        let limit = usize::try_from(AVC_PARENT_REVOCATION_WALK_LIMIT).unwrap();
+        let mut h = Harness::new();
+        let chain = register_linear_chain(&mut h, limit + 1);
+        assert_eq!(
+            validate_at_baseline(&h, &chain[limit]).decision,
+            AvcDecision::Allow
+        );
+
+        // The root is the 32nd ancestor of chain[limit]; revoking it must
+        // still be observed by the bounded walk.
+        revoke_in_registry(&mut h, chain[0].id().unwrap());
+
+        let result = validate_at_baseline(&h, &chain[limit]);
+        assert_eq!(result.decision, AvcDecision::Deny);
+        assert_eq!(result.reason_codes, vec![AvcReasonCode::Revoked]);
+    }
+
+    #[test]
+    fn parent_walk_reaches_missing_root_exactly_at_limit() {
+        let limit = usize::try_from(AVC_PARENT_REVOCATION_WALK_LIMIT).unwrap();
+        let mut h = Harness::new();
+        let mut chain: Vec<AutonomousVolitionCredential> = Vec::with_capacity(limit + 1);
+        for index in 0..=limit {
+            let parent_id = chain.last().map(|parent| parent.id().unwrap());
+            chain.push(credential_with_parent(
+                &h,
+                &format!("chain-{index}"),
+                parent_id,
+            ));
+        }
+        // Register every credential except the root.
+        for credential in &chain[1..] {
+            h.registry.put_credential(credential.clone()).unwrap();
+        }
+
+        let result = validate_at_baseline(&h, &chain[limit]);
+        assert_eq!(result.decision, AvcDecision::Deny);
+        assert!(result.reason_codes.contains(&AvcReasonCode::Revoked));
+    }
+
+    #[test]
+    fn revoked_intermediate_ancestor_denies_descendants_but_not_root() {
+        let mut h = Harness::new();
+        let chain = register_linear_chain(&mut h, 4);
+        for credential in &chain {
+            assert_eq!(
+                validate_at_baseline(&h, credential).decision,
+                AvcDecision::Allow
+            );
+        }
+
+        revoke_in_registry(&mut h, chain[1].id().unwrap());
+
+        assert_eq!(
+            validate_at_baseline(&h, &chain[0]).decision,
+            AvcDecision::Allow
+        );
+        for credential in &chain[1..] {
+            let result = validate_at_baseline(&h, credential);
+            assert_eq!(result.decision, AvcDecision::Deny);
+            assert_eq!(result.reason_codes, vec![AvcReasonCode::Revoked]);
+        }
+    }
+
+    #[test]
+    fn revoking_child_leaves_parent_and_sibling_valid() {
+        let mut h = Harness::new();
+        let parent = credential_with_parent(&h, "parent", None);
+        let parent_id = parent.id().unwrap();
+        let revoked_child = credential_with_parent(&h, "child-a", Some(parent_id));
+        let sibling = credential_with_parent(&h, "child-b", Some(parent_id));
+        let grandchild =
+            credential_with_parent(&h, "grandchild-a", Some(revoked_child.id().unwrap()));
+        for credential in [&parent, &revoked_child, &sibling, &grandchild] {
+            h.registry.put_credential(credential.clone()).unwrap();
+        }
+
+        revoke_in_registry(&mut h, revoked_child.id().unwrap());
+
+        assert_eq!(
+            validate_at_baseline(&h, &revoked_child).decision,
+            AvcDecision::Deny
+        );
+        assert_eq!(
+            validate_at_baseline(&h, &grandchild).decision,
+            AvcDecision::Deny
+        );
+        assert_eq!(
+            validate_at_baseline(&h, &parent).decision,
+            AvcDecision::Allow
+        );
+        assert_eq!(
+            validate_at_baseline(&h, &sibling).decision,
+            AvcDecision::Allow
+        );
+    }
+
+    #[test]
+    fn new_child_delegated_under_revoked_parent_is_denied() {
+        let mut h = Harness::new();
+        let parent = credential_with_parent(&h, "parent", None);
+        h.registry.put_credential(parent.clone()).unwrap();
+        revoke_in_registry(&mut h, parent.id().unwrap());
+
+        // Signed, issued, and registered after the parent revocation at
+        // 1_250_000: the child's signed created_at is 1_300_000, and it is
+        // still unexpired at the 1_500_000 validation time.
+        let mut draft = baseline_draft();
+        draft.delegated_intent.purpose = "late-child".into();
+        draft.parent_avc_id = Some(parent.id().unwrap());
+        draft.created_at = ts(1_300_000);
+        let late_child = h.issue(draft);
+        assert_eq!(late_child.created_at, ts(1_300_000));
+        h.registry.put_credential(late_child.clone()).unwrap();
+
+        let result = validate_at_baseline(&h, &late_child);
+        assert_eq!(result.decision, AvcDecision::Deny);
+        assert_eq!(result.reason_codes, vec![AvcReasonCode::Revoked]);
+    }
+
+    #[test]
+    fn expired_child_of_revoked_parent_reports_expired_and_revoked() {
+        let mut h = Harness::new();
+        let parent = credential_with_parent(&h, "parent", None);
+        h.registry.put_credential(parent.clone()).unwrap();
+        let mut draft = baseline_draft();
+        draft.delegated_intent.purpose = "short-lived child".into();
+        draft.parent_avc_id = Some(parent.id().unwrap());
+        draft.expires_at = Some(ts(1_400_000));
+        let child = h.issue(draft);
+        h.registry.put_credential(child.clone()).unwrap();
+
+        let expired_only = validate_at_baseline(&h, &child);
+        assert_eq!(expired_only.reason_codes, vec![AvcReasonCode::Expired]);
+
+        revoke_in_registry(&mut h, parent.id().unwrap());
+
+        let result = validate_at_baseline(&h, &child);
+        assert_eq!(result.decision, AvcDecision::Deny);
+        assert_eq!(
+            result.reason_codes,
+            vec![AvcReasonCode::Expired, AvcReasonCode::Revoked]
+        );
+    }
+
+    /// Registry wrapper that serves a forged credential under an arbitrary
+    /// id, so tests can present a parent cycle that content-addressed ids
+    /// would otherwise prevent.
+    struct ForgedParentRegistry {
+        inner: InMemoryAvcRegistry,
+        forged: std::collections::BTreeMap<Hash256, AutonomousVolitionCredential>,
+    }
+
+    impl AvcRegistryRead for ForgedParentRegistry {
+        fn resolve_public_key(&self, did: &Did) -> Option<PublicKey> {
+            self.inner.resolve_public_key(did)
+        }
+        fn resolve_issuer_permission_grant(&self, did: &Did) -> Option<Vec<Permission>> {
+            self.inner.resolve_issuer_permission_grant(did)
+        }
+        fn resolve_human_approval_key(&self, did: &Did) -> Option<PublicKey> {
+            self.inner.resolve_human_approval_key(did)
+        }
+        fn is_revoked(&self, credential_id: &Hash256) -> bool {
+            self.inner.is_revoked(credential_id)
+        }
+        fn get_revocation(
+            &self,
+            credential_id: &Hash256,
+        ) -> Option<crate::revocation::AvcRevocation> {
+            self.inner.get_revocation(credential_id)
+        }
+        fn consent_ref_exists(&self, consent_id: &Hash256) -> bool {
+            self.inner.consent_ref_exists(consent_id)
+        }
+        fn policy_ref_exists(&self, policy_id: &Hash256, policy_version: u16) -> bool {
+            self.inner.policy_ref_exists(policy_id, policy_version)
+        }
+        fn authority_chain_valid(&self, chain_hash: &Hash256, now: &Timestamp) -> bool {
+            self.inner.authority_chain_valid(chain_hash, now)
+        }
+        fn get_credential(&self, credential_id: &Hash256) -> Option<AutonomousVolitionCredential> {
+            self.forged
+                .get(credential_id)
+                .cloned()
+                .or_else(|| self.inner.get_credential(credential_id))
+        }
+        fn list_credentials_for_subject(
+            &self,
+            subject_did: &Did,
+        ) -> Vec<AutonomousVolitionCredential> {
+            self.inner.list_credentials_for_subject(subject_did)
+        }
+        fn emergency_stop_standing(&self, stop_ref: &str) -> Option<EmergencyStopStanding> {
+            self.inner.emergency_stop_standing(stop_ref)
+        }
+        fn emergency_stop_store_readable(&self) -> bool {
+            self.inner.emergency_stop_store_readable()
+        }
+    }
+
+    #[test]
+    fn parent_cycle_terminates_and_denies() {
+        let h = Harness::new();
+        let loop_a = h256(0xC1);
+        let loop_b = h256(0xC2);
+        // loop_a -> loop_b -> loop_a, plus a self-referencing entry.
+        let node_a = credential_with_parent(&h, "cycle-a", Some(loop_b));
+        let node_b = credential_with_parent(&h, "cycle-b", Some(loop_a));
+        let self_loop_id = h256(0xC3);
+        let self_loop = credential_with_parent(&h, "cycle-self", Some(self_loop_id));
+        let mut forged = std::collections::BTreeMap::new();
+        forged.insert(loop_a, node_a);
+        forged.insert(loop_b, node_b);
+        forged.insert(self_loop_id, self_loop);
+        let registry = ForgedParentRegistry {
+            inner: h.registry,
+            forged,
+        };
+
+        for entry in [loop_a, self_loop_id] {
+            let child = issue_avc(
+                {
+                    let mut draft = baseline_draft();
+                    draft.delegated_intent.purpose = "cycle child".into();
+                    draft.parent_avc_id = Some(entry);
+                    draft
+                },
+                |bytes| issuer_keypair().sign(bytes),
+            )
+            .unwrap();
+            let result = validate_avc(&baseline_request(child, ts(1_500_000)), &registry).unwrap();
+            assert_eq!(result.decision, AvcDecision::Deny);
+            assert_eq!(result.reason_codes, vec![AvcReasonCode::Revoked]);
+        }
     }
 
     #[test]
