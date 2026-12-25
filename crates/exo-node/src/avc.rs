@@ -9633,6 +9633,54 @@ mod tests {
         assert_eq!(state.registry.lock().unwrap().receipt_count(), 0);
     }
 
+    /// A Deny receipt must preserve the agent's verified attestation exactly
+    /// as an Allow receipt does: the stored subject-signed bytes verify, the
+    /// subject-signed time stays distinct from the trusted `created_at`, and
+    /// mutating the signed time breaks both the subject and validator checks.
+    fn assert_deny_receipt_preserves_subject_attestation(
+        receipt: &AvcTrustReceipt,
+        signed_time: Timestamp,
+    ) {
+        assert_eq!(receipt.decision, AvcDecision::Deny);
+        let attestation = receipt
+            .subject_attestation
+            .as_ref()
+            .expect("Deny receipt must carry the subject attestation");
+        assert_eq!(attestation.subject_did, Did::new("did:exo:agent").unwrap());
+        assert_eq!(attestation.subject_public_key, subject_keypair().public);
+        assert!(!attestation.signed_bytes.is_empty());
+        assert_eq!(attestation.validation_now, signed_time);
+        assert_ne!(attestation.validation_now, receipt.created_at);
+        let decoded = receipt.verify_subject_attestation().unwrap();
+        assert_eq!(decoded.validation_now, signed_time);
+        assert_eq!(Some(decoded.action.action_id), receipt.action_id);
+        receipt
+            .verify_signed_payload(&validator_keypair().public)
+            .unwrap();
+
+        let mut moved_time = receipt.clone();
+        moved_time
+            .subject_attestation
+            .as_mut()
+            .unwrap()
+            .validation_now = receipt.created_at;
+        assert!(moved_time.verify_subject_attestation().is_err());
+        assert!(
+            moved_time
+                .verify_signed_payload(&validator_keypair().public)
+                .is_err()
+        );
+
+        let mut stripped = receipt.clone();
+        stripped.subject_attestation = None;
+        assert!(stripped.verify_subject_attestation().is_err());
+        assert!(
+            stripped
+                .verify_signed_payload(&validator_keypair().public)
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn avc_llm_usage_receipts_emit_persists_signed_deny_receipt_for_revoked_credential() {
         let dir = tempfile::tempdir().unwrap();
@@ -9683,6 +9731,15 @@ mod tests {
             state.registry.lock().unwrap().receipt_chain_head(),
             Some(parsed.receipt.receipt_id)
         );
+        assert_deny_receipt_preserves_subject_attestation(&parsed.receipt, request.validation.now);
+        let persisted = state
+            .registry
+            .lock()
+            .unwrap()
+            .get_receipt(&parsed.receipt.receipt_id)
+            .expect("LYNK denial must persist the deny receipt");
+        assert_eq!(persisted, parsed.receipt);
+        assert_deny_receipt_preserves_subject_attestation(&persisted, request.validation.now);
         let finality_receipt_hash = parse_hash_anyhow(
             parsed
                 .exochain_finality_receipt_hash
@@ -13159,6 +13216,14 @@ mod tests {
         let fetched_receipt: AvcTrustReceipt =
             serde_json::from_slice(&read_body(fetched).await).unwrap();
         assert_eq!(fetched_receipt, deny_parsed.receipt);
+        assert_deny_receipt_preserves_subject_attestation(&fetched_receipt, deny_request.now);
+        let allow_attestation = allow_parsed
+            .receipt
+            .subject_attestation
+            .as_ref()
+            .expect("Allow receipt must carry the subject attestation");
+        assert_eq!(allow_attestation.validation_now, allow_request.now);
+        allow_parsed.receipt.verify_subject_attestation().unwrap();
 
         let finality_hash = parse_hash_anyhow(
             deny_parsed

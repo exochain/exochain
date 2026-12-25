@@ -1229,6 +1229,74 @@ mod tests {
         assert!(r.verify_signed_payload(&f.validator.public).is_err());
     }
 
+    /// Mutating the receipt-side commitment fields an attestation is bound to
+    /// (credential, action ID, action commitment, descriptor) fails the
+    /// subject check even though the subject signature itself still verifies.
+    #[test]
+    fn receipt_commitment_mutations_fail_subject_attestation() {
+        let f = attested_fixture();
+        let receipt = attested_receipt(&f);
+        receipt.verify_subject_attestation().unwrap();
+        let mutate = |edit: &dyn Fn(&mut AvcTrustReceipt)| {
+            let mut r = receipt.clone();
+            edit(&mut r);
+            r.subject_attestation.as_ref().unwrap().verify().unwrap();
+            (
+                r.verify_subject_attestation().is_err(),
+                r.verify_signed_payload(&f.validator.public).is_err(),
+            )
+        };
+        assert_eq!(
+            mutate(&|r| r.credential_id = Hash256::from_bytes([0x71; 32])),
+            (true, true)
+        );
+        assert_eq!(
+            mutate(&|r| r.action_id = Some(Hash256::from_bytes([0x72; 32]))),
+            (true, true)
+        );
+        assert_eq!(mutate(&|r| r.action_id = None), (true, true));
+        assert_eq!(
+            mutate(&|r| r.action_commitment_hash = Some(Hash256::from_bytes([0x73; 32]))),
+            (true, true)
+        );
+        assert_eq!(mutate(&|r| r.action_commitment_hash = None), (true, true));
+        assert_eq!(
+            mutate(&|r| {
+                let descriptor = r.action_descriptor.as_mut().unwrap();
+                descriptor.estimated_budget_minor_units = Some(126);
+            }),
+            (true, true)
+        );
+    }
+
+    /// Subject-attested payload vector captured from this tree (base
+    /// 2fdf7899). New receipts are issued with this variant, so its signed
+    /// bytes and receipt ID must not drift any more than the historical
+    /// variants pinned in `historical_payload_vectors_match_pre_897_main`.
+    #[test]
+    fn subject_attested_payload_vector_is_stable() {
+        let f = attested_fixture();
+        let receipt = attested_receipt(&f);
+        let attestation = receipt.subject_attestation.as_ref().unwrap();
+        let payload = receipt.signing_payload().unwrap();
+        assert_eq!(receipt.signed_payload.as_deref(), Some(payload.as_slice()));
+        assert_eq!(Hash256::digest(&payload), receipt.receipt_id);
+        assert_eq!(
+            (
+                receipt.receipt_id.to_string(),
+                payload.len(),
+                Hash256::digest(&attestation.signed_bytes).to_string(),
+                attestation.signed_bytes.len(),
+            ),
+            (
+                "689af46ece5518398f54d7523adf77a1c7aed268a3ce0ae6e768f5ae30af24ca".to_string(),
+                2075,
+                "89917b8513f08e6342e956d48993fd3ee27f0ebc5e3ffd72d677d3999b9c2a9b".to_string(),
+                671,
+            )
+        );
+    }
+
     #[test]
     fn subject_attestation_must_match_receipt_action() {
         let f = attested_fixture();
