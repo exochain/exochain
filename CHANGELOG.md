@@ -50,6 +50,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environments.
 - Align first-party Rust, npm and Python package versions at 0.4.0 without
   upgrading third-party dependencies. This entry does not claim publication.
+- Run the Gate 16 native macOS repository inventory in its own job,
+  `cross-platform-macos-inventory`, in parallel with the macOS cross-platform
+  build lane. Both macOS jobs remain required by the "All Constitutional
+  Gates" aggregator. (#924)
+- Start Gate 3 coverage-runner disk cleanup in the background while the
+  toolchain and cache are restored. The cleanup worker stops after 900
+  seconds and records its completion time together with its exit status.
+  The later wait step accepts cleanup only when it succeeded and finished
+  within 900 seconds of starting, including when that on-time result is
+  observed after the deadline. A behavioral test rejects a late success and
+  accepts an on-time completion observed after the deadline. No shorter
+  critical path is claimed until a complete green run is compared with a
+  baseline. (#924)
 
 ### Added
 

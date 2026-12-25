@@ -214,9 +214,13 @@ jobs:
       - name: Coverage policy guard
         run: bash tools/test_coverage_policy.sh
       # Disk reclamation takes minutes, so it runs in the background while the
-      # toolchain and cache are restored. "Wait for coverage runner disk" blocks
-      # the cargo-tarpaulin install and instrumentation until it has finished,
-      # and fails the job if it did not succeed within 900 seconds of starting.
+      # toolchain and cache are restored. The worker stops reclamation 900
+      # seconds after it starts and records the completion time together with
+      # the exit status in one atomic rename. "Wait for coverage runner disk"
+      # blocks the cargo-tarpaulin install and instrumentation until that
+      # record exists, and fails the job unless reclamation succeeded and its
+      # recorded completion time is within 900 seconds of starting. A success
+      # that finished on time is accepted even if this step observes it later.
       - name: Free coverage runner disk
         run: |
           df -h /
@@ -224,12 +228,14 @@ jobs:
           mkdir -p "$reclaim_dir"
           date +%s >"$reclaim_dir/started"
           nohup bash -c '
-            sudo rm -rf \
+            timeout --kill-after=30s 900s sudo rm -rf \
               /usr/local/lib/android \
               /usr/share/dotnet \
               /opt/ghc \
               /usr/local/.ghcup
-            printf "%s\n" "$?" >"$1/status.partial"
+            reclaim_status=$?
+            reclaim_finished="$(date +%s)"
+            printf "%s %s\n" "$reclaim_status" "$reclaim_finished" >"$1/status.partial"
             mv "$1/status.partial" "$1/status"
           ' coverage-disk-reclaim "$reclaim_dir" </dev/null >"$reclaim_dir/log" 2>&1 &
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
@@ -253,7 +259,18 @@ jobs:
             echo "::error::coverage runner disk reclamation did not finish within 900 seconds of starting"
             exit 1
           fi
-          reclaim_status="$(cat "$reclaim_dir/status")"
+          # The status file holds the exit status and the completion time,
+          # written together by the worker. Judge the deadline by when
+          # reclamation finished, not by when this step happens to observe it.
+          read -r reclaim_status reclaim_finished reclaim_extra <"$reclaim_dir/status" || true
+          if [[ ! "$reclaim_status" =~ ^[0-9]+$ || ! "$reclaim_finished" =~ ^[0-9]+$ || -n "$reclaim_extra" ]]; then
+            echo "::error::coverage runner disk reclamation result is missing the exit status or completion time"
+            exit 1
+          fi
+          if (( reclaim_finished > reclaim_deadline )); then
+            echo "::error::coverage runner disk reclamation finished at $reclaim_finished, after the 900 second deadline $reclaim_deadline"
+            exit 1
+          fi
           if [[ "$reclaim_status" != 0 ]]; then
             echo "::error::coverage runner disk reclamation failed with status $reclaim_status"
             exit 1
