@@ -13692,6 +13692,75 @@ mod tests {
         assert_eq!(parsed.decision, AvcDecision::Deny);
     }
 
+    async fn post_validate_child(
+        state: &Arc<AvcApiState>,
+        credential: AutonomousVolitionCredential,
+    ) -> AvcValidationResult {
+        let request = AvcValidationRequest {
+            credential,
+            action: None,
+            now: Timestamp::new(1_500_000, 0),
+        };
+        let response = avc_router(Arc::clone(state))
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/avc/validate")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&request).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(&read_body(response).await).unwrap()
+    }
+
+    #[tokio::test]
+    async fn validate_route_denies_registered_child_after_parent_revoke() {
+        let state = fresh_state();
+        let parent = delegating_parent();
+        let parent_id = parent.id().unwrap();
+        let child = delegated_child(&parent, AutonomyLevel::Draft, vec![Permission::Read]);
+        {
+            let mut registry = state.registry.lock().unwrap();
+            registry.put_credential(parent).unwrap();
+            registry.put_credential(child.clone()).unwrap();
+        }
+        let before = post_validate_child(&state, child.clone()).await;
+        assert_eq!(before.decision, AvcDecision::Allow);
+
+        let revocation = revoke_avc(
+            parent_id,
+            Did::new("did:exo:issuer").unwrap(),
+            AvcRevocationReason::IssuerRevoked,
+            Timestamp::new(1_250_000, 0),
+            |bytes| issuer_keypair().sign(bytes),
+        )
+        .unwrap();
+        state
+            .registry
+            .lock()
+            .unwrap()
+            .put_revocation(revocation)
+            .unwrap();
+
+        let after = post_validate_child(&state, child).await;
+        assert_eq!(after.decision, AvcDecision::Deny);
+        assert_eq!(after.reason_codes, vec![AvcReasonCode::Revoked]);
+    }
+
+    #[tokio::test]
+    async fn validate_route_denies_child_with_unregistered_parent() {
+        let state = fresh_state();
+        let parent = delegating_parent();
+        let child = delegated_child(&parent, AutonomyLevel::Draft, vec![Permission::Read]);
+
+        let result = post_validate_child(&state, child).await;
+        assert_eq!(result.decision, AvcDecision::Deny);
+        assert!(result.reason_codes.contains(&AvcReasonCode::Revoked));
+    }
+
     #[tokio::test]
     async fn revoke_marks_credential_revoked() {
         let state = fresh_state();

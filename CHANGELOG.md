@@ -53,6 +53,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add regression tests for ancestor revocation cascade depth (#860). They
+  cover the existing boundary, where a chain with exactly 32 ancestors is
+  allowed and a chain with 33 ancestors is denied, a revoked or missing root
+  at that 32-ancestor boundary, parent cycles that must terminate and deny,
+  and the validate route denying a registered child after its parent is
+  revoked and a child whose parent is not registered. These tests keep the
+  existing 32-ancestor boundary and do not adopt the separate 16-hop limit
+  proposed in #873.
+
 - Verify exported Allow and Deny receipts after validator rotation using
   genuine RFC 3161 test evidence. The reviewer pack includes both examples,
   separate trust inputs, digests and commands for offline verification. (#917)
