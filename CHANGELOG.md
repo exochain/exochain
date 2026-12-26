@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Persist signed, chained denial receipts on both receipt emission routes even when no finality store is configured or when finality anchoring fails, returning HTTP 403 (`application/json`) with the signed receipt in the response body (anchored denials continue to return HTTP 200). An unanchored 403 Deny is durable denial evidence, not allow, finality, or committed-output success, and releases no provider output. HTTP 403 indicates finality is unavailable on that response rather than "never anchored", because replay during an anchoring outage can return 403 even for a previously anchored Deny; consumers must preserve earlier verified evidence. Added durable-storage restart and recovery tests for both emit routes and a consumer contract fixture (`crates/exo-node/fixtures/lynk/unanchored_deny_403_consumer_contract_v1.json`) for initial and replay 403 responses. Existing LYNK client non-2xx handling in `packages/exochain-llm-proxy/src/receipt.ts` is unchanged and tracked as a separate follow-up. (#868)
 - Production MCP callers must supply exact-action authorization and a shared
   durable execution journal before dispatch (PR #891). Deploy the updated node
   before upgrading callers; unknown AVC request fields now fail closed.
