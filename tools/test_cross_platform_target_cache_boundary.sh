@@ -43,6 +43,36 @@ grep -F 'workspaces: ". -> target/gate16-${{ runner.os }}-${{ runner.arch }}-${{
 grep -F 'path: target/gate16-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}/${{ matrix.target }}/release/exochain' <<<"$cross_platform_block" >/dev/null \
   || fail "Gate 16 artifact upload must read from the isolated target directory"
 
+grep -F 'run: cargo test --release --locked -p exochain-node --bin exochain --target ${{ matrix.target }} macos_' <<<"$cross_platform_block" >/dev/null \
+  || fail "Gate 16 must still run the native macOS private-file custody tests"
+
+macos_inventory_block=$(
+  awk '
+    $0 == "  cross-platform-macos-inventory:" { capture = 1; print; next }
+    capture && $0 ~ /^  [A-Za-z0-9_-]+:$/ { exit }
+    capture { print }
+  ' "$workflow"
+)
+[[ -n "$macos_inventory_block" ]] || fail "Gate 16 native macOS repository inventory job is missing"
+grep -F '    runs-on: macos-latest' <<<"$macos_inventory_block" >/dev/null \
+  || fail "Gate 16 native macOS repository inventory must run on macos-latest"
+grep -F '[[ "$(uname -s)" == Darwin ]]' <<<"$macos_inventory_block" >/dev/null \
+  || fail "Gate 16 native macOS repository inventory must assert a Darwin host"
+grep -F '        run: bash tools/test_repo_truth.sh' <<<"$macos_inventory_block" >/dev/null \
+  || fail "Gate 16 native macOS repository inventory must run tools/test_repo_truth.sh"
+if grep -E '^ +(if|continue-on-error):' <<<"$macos_inventory_block" >/dev/null; then
+  fail "Gate 16 native macOS repository inventory must not be conditional or allowed to fail"
+fi
+all_gates_block=$(
+  awk '
+    $0 == "  all-gates:" { capture = 1; print; next }
+    capture && $0 ~ /^  [A-Za-z0-9_-]+:$/ { exit }
+    capture { print }
+  ' "$workflow"
+)
+grep -Fx '      - cross-platform-macos-inventory' <<<"$all_gates_block" >/dev/null \
+  || fail "all-gates must require the Gate 16 native macOS repository inventory"
+
 grep -F 'bash tools/test_cross_platform_target_cache_boundary.sh' "$workflow" >/dev/null \
   || fail "Gate 9 repo hygiene must run the Gate 16 cache boundary guard"
 

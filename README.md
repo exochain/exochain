@@ -57,6 +57,8 @@ The `v0.2.7` GitHub Release states that each native archive contains 29 legacy `
 - **Clippy clean** under `-D warnings` for all workspace targets
 - **Format clean** under `cargo +nightly-2026-09-21 fmt --all -- --check`
 - **24 numbered CI quality gates** plus the required "All Constitutional Gates" aggregator are defined; workflow runs report their status, while merge enforcement depends on current GitHub ruleset or branch-protection settings
+- **Gate 16 native macOS inventory runs in its own job**: the native macOS repository inventory (`tools/test_repo_truth.sh`) runs in `cross-platform-macos-inventory`, in parallel with the macOS cross-platform build lane. Both macOS jobs are required by the "All Constitutional Gates" aggregator. No shorter critical path is claimed until a complete green run is compared with a baseline.
+- **Gate 3 disk cleanup overlaps setup and enforces its deadline**: coverage-runner disk cleanup starts in the background while the toolchain and cache are restored. The cleanup worker stops after 900 seconds and records its completion time together with its exit status. The later wait step accepts cleanup only when it succeeded and finished within 900 seconds of starting, including when that on-time result is observed after the deadline.
 - **Traceability matrix** maps 120 requirements — see `governance/traceability_matrix.md`
 - **Threat model** covers 17 threats tracked: 17 implemented, 0 partial, 0 planned — see `governance/threat_matrix.md`
 - **Constitutional invariants** are enforced in the tested gatekeeper and decision-forum adjudication paths

@@ -158,6 +158,54 @@ for preinstalled_path in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/
   grep -F "$preinstalled_path" <<<"$coverage_gate_block" >/dev/null \
     || fail "coverage gate disk cleanup must remove $preinstalled_path"
 done
+reclaim_order="$(
+  awk '
+    /- name: Free coverage runner disk$/ { print "free" }
+    /- name: Wait for coverage runner disk$/ { print "wait" }
+    /- name: Install cargo-tarpaulin$/ { print "install" }
+    /- name: Run coverage$/ { print "run" }
+  ' <<<"$coverage_gate_block" | paste -sd' ' -
+)"
+[[ "$reclaim_order" == "free wait install run" ]] \
+  || fail "coverage gate must start disk reclamation and wait for it to finish before installing cargo-tarpaulin or instrumenting (got: $reclaim_order)"
+grep -F 'date +%s >"$reclaim_dir/started"' <<<"$coverage_gate_block" >/dev/null \
+  || fail "coverage gate must record when disk reclamation started"
+grep -F 'reclaim_deadline=$((reclaim_started + 900))' <<<"$coverage_gate_block" >/dev/null \
+  || fail "coverage gate must bound disk reclamation to 900 seconds from its start"
+grep -F 'while [[ ! -f "$reclaim_dir/status" ]] && (( $(date +%s) < reclaim_deadline )); do' <<<"$coverage_gate_block" >/dev/null \
+  || fail "coverage gate must stop waiting for disk reclamation at its deadline"
+grep -F 'timeout --kill-after=30s 900s sudo rm -rf' <<<"$coverage_gate_block" >/dev/null \
+  || fail "coverage gate disk reclamation worker must stop cleanup 900 seconds after it starts"
+grep -F 'printf "%s %s\n" "$reclaim_status" "$reclaim_finished" >"$1/status.partial"' <<<"$coverage_gate_block" >/dev/null \
+  || fail "coverage gate disk reclamation worker must record its exit status and completion time together"
+grep -F 'read -r reclaim_status reclaim_finished reclaim_extra <"$reclaim_dir/status"' <<<"$coverage_gate_block" >/dev/null \
+  || fail "coverage gate must read the disk reclamation exit status and completion time"
+grep -F 'if (( reclaim_finished > reclaim_deadline )); then' <<<"$coverage_gate_block" >/dev/null \
+  || fail "coverage gate must reject disk reclamation that finished after its deadline"
+
+# Each disk reclamation failure branch must exist exactly once and end the job.
+require_fatal_branch() {
+  local header="$1" reason="$2" branch
+  branch="$(
+    awk -v header="$header" '
+      !inside && index($0, header) { inside = 1; count++; next }
+      inside && $1 == "fi" { inside = 0; next }
+      inside { print }
+      END { if (count != 1 || inside) exit 1 }
+    ' <<<"$coverage_gate_block"
+  )" || fail "$reason"
+  grep -Eq '^[[:space:]]*exit 1$' <<<"$branch" || fail "$reason"
+}
+require_fatal_branch 'if [[ ! "$reclaim_started" =~ ^[0-9]+$ ]]; then' \
+  "coverage gate must exit 1 when the disk reclamation start time is missing or invalid"
+require_fatal_branch 'if [[ ! -f "$reclaim_dir/status" ]]; then' \
+  "coverage gate must exit 1 when disk reclamation does not finish"
+require_fatal_branch 'if [[ "$reclaim_status" != 0 ]]; then' \
+  "coverage gate must exit 1 when disk reclamation fails"
+require_fatal_branch 'if [[ ! "$reclaim_status" =~ ^[0-9]+$ || ! "$reclaim_finished" =~ ^[0-9]+$ || -n "$reclaim_extra" ]]; then' \
+  "coverage gate must exit 1 when the disk reclamation result lacks an exit status or completion time"
+require_fatal_branch 'if (( reclaim_finished > reclaim_deadline )); then' \
+  "coverage gate must exit 1 when disk reclamation finished after its deadline"
 grep -F 'CARGO_INCREMENTAL: "0"' <<<"$coverage_gate_block" >/dev/null \
   || fail "coverage gate must disable incremental artifacts"
 grep -F 'CARGO_PROFILE_TEST_DEBUG: "0"' <<<"$coverage_gate_block" >/dev/null \
@@ -216,5 +264,108 @@ case "${1:-}" in
     ;;
   *) fail "unknown coverage policy argument: $1" ;;
 esac
+
+
+# Behavioral checks for the Gate 3 disk-reclamation deadline. These run the
+# "Free coverage runner disk" and "Wait for coverage runner disk" scripts from
+# the workflow with stubbed sudo, timeout, and clock commands, so the worker and
+# wait logic are exercised without touching host directories.
+extract_reclaim_step() {
+  awk -v header="      - name: $1" '
+    $0 == header { found = 1; next }
+    found && !body && $0 == "        run: |" { body = 1; next }
+    body {
+      if ($0 ~ /^[[:space:]]*$/) { print ""; next }
+      if ($0 !~ /^          /) { exit }
+      print substr($0, 11)
+    }
+  ' .github/workflows/ci.yml
+}
+
+reclaim_free_script="$(extract_reclaim_step 'Free coverage runner disk')"
+reclaim_wait_script="$(extract_reclaim_step 'Wait for coverage runner disk')"
+[[ "$reclaim_free_script" == *'coverage-disk-reclaim'* ]] \
+  || fail "could not extract the coverage disk reclamation worker script"
+[[ "$reclaim_wait_script" == *'reclaim_deadline'* ]] \
+  || fail "could not extract the coverage disk reclamation wait script"
+
+reclaim_test_root="$(mktemp -d)"
+trap 'rm -rf "$reclaim_test_root"' EXIT
+reclaim_stub_bin="$reclaim_test_root/bin"
+mkdir -p "$reclaim_stub_bin"
+cat >"$reclaim_stub_bin/sudo" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$RECLAIM_SUDO_LOG"
+while [[ ! -f "$RECLAIM_RELEASE" ]]; do sleep 0.05; done
+exit "${STUB_SUDO_STATUS:-0}"
+STUB
+cat >"$reclaim_stub_bin/timeout" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$RECLAIM_TIMEOUT_LOG"
+exec /usr/bin/timeout "$@"
+STUB
+cat >"$reclaim_stub_bin/date" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "+%s" && -f "$RECLAIM_CLOCK" ]]; then
+  cat "$RECLAIM_CLOCK"
+  exit 0
+fi
+exec /bin/date "$@"
+STUB
+chmod +x "$reclaim_stub_bin"/*
+
+reclaim_case=0
+# run_reclaim_case <label> <finish offset from start> <sudo status> <expected wait result> [expected message]
+run_reclaim_case() {
+  local label="$1" finish_offset="$2" sudo_status="$3" expected="$4" message="${5:-}"
+  local dir="$reclaim_test_root/case-$reclaim_case" now started observed rc=0 output
+  reclaim_case=$((reclaim_case + 1))
+  mkdir -p "$dir/runner-temp"
+  now="$(/bin/date +%s)"
+  started=$((now - 1000))
+  printf '%s\n' "$started" >"$dir/clock"
+  export RECLAIM_CLOCK="$dir/clock" RECLAIM_RELEASE="$dir/release"
+  export RECLAIM_SUDO_LOG="$dir/sudo.log" RECLAIM_TIMEOUT_LOG="$dir/timeout.log"
+  export STUB_SUDO_STATUS="$sudo_status" RUNNER_TEMP="$dir/runner-temp"
+  PATH="$reclaim_stub_bin:$PATH" bash --noprofile --norc -eo pipefail -c "$reclaim_free_script" >"$dir/free.out" 2>&1 \
+    || fail "$label: the disk reclamation start step failed"
+  for _ in $(seq 1 200); do
+    [[ -s "$RECLAIM_SUDO_LOG" ]] && break
+    sleep 0.05
+  done
+  [[ -s "$RECLAIM_SUDO_LOG" ]] || fail "$label: the disk reclamation worker did not start"
+  printf '%s\n' "$((started + finish_offset))" >"$dir/clock"
+  touch "$RECLAIM_RELEASE"
+  for _ in $(seq 1 200); do
+    [[ -f "$RUNNER_TEMP/coverage-disk-reclaim/status" ]] && break
+    sleep 0.05
+  done
+  [[ -f "$RUNNER_TEMP/coverage-disk-reclaim/status" ]] \
+    || fail "$label: the disk reclamation worker did not record a result"
+  grep -F -- '--kill-after=30s 900s sudo rm -rf' "$RECLAIM_TIMEOUT_LOG" >/dev/null \
+    || fail "$label: the disk reclamation worker must run cleanup under a 900 second timeout"
+  # Observe the recorded result after the deadline has already passed.
+  observed=$((started + 910))
+  printf '%s\n' "$observed" >"$dir/clock"
+  (( observed > started + 900 )) || fail "$label: test observation must be after the deadline"
+  output="$(PATH="$reclaim_stub_bin:$PATH" bash --noprofile --norc -eo pipefail -c "$reclaim_wait_script" 2>&1)" || rc=$?
+  if [[ "$expected" == pass ]]; then
+    (( rc == 0 )) || fail "$label: expected the wait step to accept the result, got status $rc: $output"
+  else
+    (( rc != 0 )) || fail "$label: expected the wait step to reject the result, but it passed: $output"
+    [[ -z "$message" || "$output" == *"$message"* ]] \
+      || fail "$label: wait step failed for an unexpected reason: $output"
+  fi
+}
+
+run_reclaim_case "late success observed after the deadline" 901 0 fail \
+  "after the 900 second deadline"
+run_reclaim_case "timely success observed after the deadline" 800 0 pass
+run_reclaim_case "success finished exactly at the deadline" 900 0 pass
+run_reclaim_case "timely failure observed after the deadline" 800 1 fail \
+  "failed with status 1"
+
+# A worker stopped by its own 900 second timeout records a non-zero status.
+run_reclaim_case "cleanup stopped by the worker timeout" 930 124 fail
 
 printf 'coverage policy test passed\n'
