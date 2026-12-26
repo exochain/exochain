@@ -38,6 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   confirm them. A regression test,
   `tools/test_docs_gate.sh`, covers these cases.
 
+- Add regression tests at the node's public-output route for behavior the
+  parser already has: an external timestamp is required by default, and a
+  fresh request refused for lack of an external timestamp, or a refused
+  replay of a stored receipt that has no external timestamp proof, returns
+  HTTP 503 with zero receipt-signer calls and leaves the stored receipt and
+  the receipt chain head unchanged. These tests cover existing behavior
+  only; they establish no deployment claim for LiveSafe. (#877)
+
 ### Changed
 
 - Production MCP callers must supply exact-action authorization and a shared

@@ -6151,8 +6151,10 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
     }
 
-    async fn fresh_unconfigured_durable_state(data_dir: &FsPath) -> Arc<AvcApiState> {
-        let signer: AvcReceiptSigner = Arc::new(|payload: &[u8]| validator_keypair().sign(payload));
+    async fn fresh_unconfigured_durable_state(
+        data_dir: &FsPath,
+        signer: AvcReceiptSigner,
+    ) -> Arc<AvcApiState> {
         let state = AvcApiState::with_durable_registry(
             data_dir,
             validator_did(),
@@ -11572,38 +11574,84 @@ mod tests {
 
     const PUBLIC_OUTPUT_TIMESTAMP_PROBE_ENV: &str =
         "EXO_AVC_PUBLIC_OUTPUT_TIMESTAMP_REQUIREMENT_PROBE";
-    const PUBLIC_OUTPUT_TIMESTAMP_TEST_NAME: &str = "avc::tests::public_output_authorization_stores_no_local_clock_receipt_when_external_timestamp_required";
+    const PUBLIC_OUTPUT_TIMESTAMP_CHILD_TEST_NAME: &str =
+        "avc::tests::public_output_timestamp_requirement_probe_child";
+    /// Every setting of the requirement variable that turns the requirement on:
+    /// the unset default and both explicit spellings.
+    const PUBLIC_OUTPUT_TIMESTAMP_REQUIRED_MODES: [&str; 3] = ["unset", "true", "1"];
 
     #[tokio::test]
     async fn public_output_authorization_stores_no_local_clock_receipt_when_external_timestamp_required()
      {
+        // Always run every mode, whatever the inherited environment holds; each
+        // child process gets its mode and requirement setting explicitly.
+        for mode in PUBLIC_OUTPUT_TIMESTAMP_REQUIRED_MODES {
+            assert_public_output_timestamp_probe_passed(mode);
+        }
+    }
+
+    /// Child entry point for the parent probe above. The parent starts it in a
+    /// child process with the requirement variable set for one mode. Run on its
+    /// own (for example by `--ignored`) it has no mode to check and returns
+    /// without asserting; the parent never accepts that outcome, because it
+    /// requires the per-mode completion marker printed after every assertion.
+    #[tokio::test]
+    #[ignore = "child process of public_output_authorization_stores_no_local_clock_receipt_when_external_timestamp_required"]
+    async fn public_output_timestamp_requirement_probe_child() {
         match std::env::var(PUBLIC_OUTPUT_TIMESTAMP_PROBE_ENV) {
-            Err(std::env::VarError::NotPresent) => {
-                assert_public_output_timestamp_probe_passed();
-            }
-            Ok(mode) if mode == "required" => {
-                assert_public_output_refuses_local_clock_receipt_when_requirement_on().await;
+            Ok(mode) if PUBLIC_OUTPUT_TIMESTAMP_REQUIRED_MODES.contains(&mode.as_str()) => {
+                assert_public_output_refuses_local_clock_receipt_when_requirement_on(&mode).await;
+                println!("{}", public_output_timestamp_probe_completion_marker(&mode));
             }
             Ok(mode) => panic!("unknown public output timestamp probe mode {mode}"),
+            Err(std::env::VarError::NotPresent) => {
+                println!(
+                    "{PUBLIC_OUTPUT_TIMESTAMP_PROBE_ENV} is unset; this child probe only checks a mode when its parent test starts it"
+                );
+            }
             Err(std::env::VarError::NotUnicode(_)) => {
                 panic!("{PUBLIC_OUTPUT_TIMESTAMP_PROBE_ENV} must be valid UTF-8")
             }
         }
     }
 
-    async fn assert_public_output_refuses_local_clock_receipt_when_requirement_on() {
-        assert_eq!(
-            std::env::var(AVC_REQUIRE_EXTERNAL_TIMESTAMP_AUTHORITY_ENV)
-                .expect("timestamp authority requirement"),
-            "true"
-        );
+    fn public_output_timestamp_probe_completion_marker(mode: &str) -> String {
+        format!("public-output timestamp requirement probe completed for mode {mode}")
+    }
+
+    /// Wrap a receipt signer so a test can see whether anything was signed.
+    fn counting_receipt_signer(inner: AvcReceiptSigner) -> (AvcReceiptSigner, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        let signer: AvcReceiptSigner = Arc::new(move |payload: &[u8]| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            inner(payload)
+        });
+        (signer, calls)
+    }
+
+    async fn assert_public_output_refuses_local_clock_receipt_when_requirement_on(mode: &str) {
+        if mode == "unset" {
+            assert!(
+                std::env::var_os(AVC_REQUIRE_EXTERNAL_TIMESTAMP_AUTHORITY_ENV).is_none(),
+                "{AVC_REQUIRE_EXTERNAL_TIMESTAMP_AUTHORITY_ENV} must be unset in the default probe"
+            );
+        } else {
+            assert_eq!(
+                std::env::var(AVC_REQUIRE_EXTERNAL_TIMESTAMP_AUTHORITY_ENV)
+                    .expect("timestamp authority requirement"),
+                mode
+            );
+        }
         assert!(
             configured_require_external_timestamp_from_env()
                 .expect("external timestamp authority requirement")
         );
 
         let dir = tempfile::tempdir().expect("temp data dir");
-        let state = fresh_unconfigured_durable_state(dir.path()).await;
+        let (signer, signer_calls) =
+            counting_receipt_signer(Arc::new(|payload: &[u8]| validator_keypair().sign(payload)));
+        let state = fresh_unconfigured_durable_state(dir.path(), signer).await;
         assert!(
             matches!(
                 state.external_timestamp_source,
@@ -11613,7 +11661,7 @@ mod tests {
         );
         assert!(
             state.require_external_timestamp,
-            "{AVC_REQUIRE_EXTERNAL_TIMESTAMP_AUTHORITY_ENV}=true must require an external timestamp authority on the public-output route"
+            "{AVC_REQUIRE_EXTERNAL_TIMESTAMP_AUTHORITY_ENV} ({mode}) must require an external timestamp authority on the public-output route"
         );
         let evidence_hash = Hash256::from_bytes([0xA7; 32]);
         let credential_id =
@@ -11626,10 +11674,17 @@ mod tests {
             exo_avc::LIVESAFE_PUBLIC_ADAPTER_OUTPUT_AUTHORIZATION_AUDIENCE,
         );
 
+        assert_eq!(signer_calls.load(Ordering::SeqCst), 0);
+
         let response =
             post_public_output_authorization(app, request, Some("vcg-006a-admin-token")).await;
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            signer_calls.load(Ordering::SeqCst),
+            0,
+            "public output must sign nothing when the timestamp authority requirement refuses it"
+        );
         let body = String::from_utf8(read_body(response).await).expect("denial body is utf-8");
         assert!(
             body.contains(AVC_REQUIRE_EXTERNAL_TIMESTAMP_AUTHORITY_ENV),
@@ -11642,12 +11697,22 @@ mod tests {
         );
     }
 
-    fn assert_public_output_timestamp_probe_passed() {
+    fn assert_public_output_timestamp_probe_passed(mode: &str) {
         let mut command = Command::new(std::env::current_exe().expect("test executable"));
         command
-            .args(["--exact", PUBLIC_OUTPUT_TIMESTAMP_TEST_NAME, "--nocapture"])
-            .env(PUBLIC_OUTPUT_TIMESTAMP_PROBE_ENV, "required")
-            .env(AVC_REQUIRE_EXTERNAL_TIMESTAMP_AUTHORITY_ENV, "true")
+            .args([
+                "--exact",
+                PUBLIC_OUTPUT_TIMESTAMP_CHILD_TEST_NAME,
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(PUBLIC_OUTPUT_TIMESTAMP_PROBE_ENV, mode);
+        if mode == "unset" {
+            command.env_remove(AVC_REQUIRE_EXTERNAL_TIMESTAMP_AUTHORITY_ENV);
+        } else {
+            command.env(AVC_REQUIRE_EXTERNAL_TIMESTAMP_AUTHORITY_ENV, mode);
+        }
+        command
             .env_remove(AVC_EXTERNAL_TIMESTAMP_AUTHORITY_URL_ENV)
             .env_remove(AVC_EXTERNAL_TIMESTAMP_AUTHORITY_KIND_ENV)
             .env_remove(AVC_EXTERNAL_TIMESTAMP_AUTHORITY_DID_ENV)
@@ -11663,8 +11728,10 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(
-            output.status.success() && combined.contains("test result: ok. 1 passed;"),
-            "required public-output probe failed\n{combined}"
+            output.status.success()
+                && combined.contains("test result: ok. 1 passed;")
+                && combined.contains(&public_output_timestamp_probe_completion_marker(mode)),
+            "required public-output probe {mode} failed\n{combined}"
         );
     }
 
@@ -11769,6 +11836,9 @@ mod tests {
 
         let mut required_state = (*state).clone();
         required_state.require_external_timestamp = true;
+        let (signer, signer_calls) =
+            counting_receipt_signer(Arc::clone(&required_state.receipt_signer));
+        required_state.receipt_signer = signer;
         let required_state = Arc::new(required_state);
         let required_app = avc_router_with_bearer_gate(required_state);
         let replay =
@@ -11776,6 +11846,11 @@ mod tests {
                 .await;
 
         assert_eq!(replay.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            signer_calls.load(Ordering::SeqCst),
+            0,
+            "refused replay must not sign a proof or receipt"
+        );
         let body = String::from_utf8(read_body(replay).await).expect("replay denial is utf-8");
         assert!(
             body.contains("stored receipt with no external timestamp proof"),
@@ -11801,6 +11876,97 @@ mod tests {
         );
         assert!(receipt_after_replay.external_timestamp_proof.is_none());
         assert_eq!(receipt_after_replay, stored_receipt);
+    }
+
+    #[tokio::test]
+    async fn public_output_authorization_denies_replay_of_local_clock_receipt_when_authority_configured()
+     {
+        let signer: AvcReceiptSigner = Arc::new(|payload: &[u8]| validator_keypair().sign(payload));
+        let state = AvcApiState::new_with_external_timestamp_source(
+            validator_did(),
+            signer,
+            fixed_external_timestamp_source(Timestamp::new(1_700_000, 0)),
+        );
+        seed_avc_trust_keys(&state);
+        let state = Arc::new(state);
+        assert!(!state.require_external_timestamp);
+        let evidence_hash = Hash256::from_bytes([0xAA; 32]);
+        let credential_id =
+            store_livesafe_public_output_credential_for_evidence(&state, evidence_hash);
+        let request = public_output_authorization_request(
+            credential_id,
+            "public-output-idem-replay-local-clock-configured-tsa",
+            evidence_hash,
+            exo_avc::LIVESAFE_PUBLIC_ADAPTER_OUTPUT_AUTHORIZATION_AUDIENCE,
+        );
+
+        let stored = post_public_output_authorization(
+            avc_router_with_bearer_gate(Arc::clone(&state)),
+            request.clone(),
+            Some("vcg-006a-admin-token"),
+        )
+        .await;
+        assert_eq!(stored.status(), StatusCode::OK);
+        let envelope: exo_avc::LivesafePublicAdapterOutputAuthorizationEnvelope =
+            serde_json::from_slice(&read_body(stored).await).expect("local-clock proof envelope");
+        let stored_receipt = state
+            .registry
+            .lock()
+            .unwrap()
+            .get_receipt(&envelope.proof.receipt_id)
+            .expect("stored local-clock receipt");
+        assert_eq!(
+            stored_receipt.timestamp_provenance,
+            Some(AvcReceiptTimestampProvenance::LocalHybridLogicalClock)
+        );
+        assert!(stored_receipt.external_timestamp_proof.is_none());
+        let chain_head_before_replay = state.registry.lock().unwrap().receipt_chain_head();
+
+        let mut required_state = (*state).clone();
+        required_state.require_external_timestamp = true;
+        let (signer, signer_calls) =
+            counting_receipt_signer(Arc::clone(&required_state.receipt_signer));
+        required_state.receipt_signer = signer;
+        let replay = post_public_output_authorization(
+            avc_router_with_bearer_gate(Arc::new(required_state)),
+            request,
+            Some("vcg-006a-admin-token"),
+        )
+        .await;
+
+        assert_eq!(
+            replay.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "a configured timestamp authority must not let a local-clock receipt be replayed"
+        );
+        assert_eq!(
+            signer_calls.load(Ordering::SeqCst),
+            0,
+            "refused replay must not sign a proof or receipt"
+        );
+        let body = String::from_utf8(read_body(replay).await).expect("replay denial is utf-8");
+        assert!(
+            body.contains("stored receipt with no external timestamp proof"),
+            "replay denial must name the stored receipt, got {body}"
+        );
+        assert!(
+            serde_json::from_str::<exo_avc::LivesafePublicAdapterOutputAuthorizationEnvelope>(
+                &body
+            )
+            .is_err(),
+            "replay denial must not return the stored local-clock proof, got {body}"
+        );
+        let registry = state.registry.lock().unwrap();
+        assert_eq!(
+            registry.receipt_count(),
+            1,
+            "replay refusal must not store an externally timestamped replacement receipt"
+        );
+        assert_eq!(registry.receipt_chain_head(), chain_head_before_replay);
+        assert_eq!(
+            registry.get_receipt(&envelope.proof.receipt_id),
+            Some(stored_receipt)
+        );
     }
 
     #[tokio::test]
