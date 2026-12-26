@@ -9633,6 +9633,292 @@ mod tests {
         assert_eq!(state.registry.lock().unwrap().receipt_count(), 0);
     }
 
+    /// True when the receipt's stored subject attestation is the one signed
+    /// for the submitted request: the stored subject-signed bytes are exactly
+    /// the bytes signed for that request, the action ID decoded from those
+    /// bytes is the submitted action ID, and the receipt records that same
+    /// action ID. The submitted values come from the request, not from the
+    /// receipt, so a different valid attestation by the same signer at the
+    /// same time does not pair.
+    fn subject_attestation_pairs_with_submitted_action(
+        receipt: &AvcTrustReceipt,
+        submitted_action_id: Hash256,
+        submitted_signed_bytes: &[u8],
+    ) -> bool {
+        let Some(attestation) = receipt.subject_attestation.as_ref() else {
+            return false;
+        };
+        if attestation.signed_bytes.as_slice() != submitted_signed_bytes {
+            return false;
+        }
+        let Ok(decoded) = receipt.verify_subject_attestation() else {
+            return false;
+        };
+        decoded.action.action_id == submitted_action_id
+            && receipt.action_id == Some(submitted_action_id)
+    }
+
+    /// The exact bytes the subject signed for a validation request.
+    fn submitted_action_signed_bytes(validation: &AvcValidationRequest) -> Vec<u8> {
+        let action = validation
+            .action
+            .as_ref()
+            .expect("request carries an action");
+        avc_action_signature_payload(&validation.credential, action, &validation.now).unwrap()
+    }
+
+    fn submitted_action_id(validation: &AvcValidationRequest) -> Hash256 {
+        validation
+            .action
+            .as_ref()
+            .expect("request carries an action")
+            .action_id
+    }
+
+    /// A Deny receipt must preserve the agent's verified attestation exactly
+    /// as an Allow receipt does: the stored subject-signed bytes verify, the
+    /// subject-signed time stays distinct from the trusted `created_at`, and
+    /// mutating the signed time breaks both the subject and validator checks.
+    fn assert_deny_receipt_preserves_subject_attestation(
+        receipt: &AvcTrustReceipt,
+        signed_time: Timestamp,
+        submitted_action_id: Hash256,
+        submitted_signed_bytes: &[u8],
+    ) {
+        assert_eq!(receipt.decision, AvcDecision::Deny);
+        let attestation = receipt
+            .subject_attestation
+            .as_ref()
+            .expect("Deny receipt must carry the subject attestation");
+        assert_eq!(attestation.subject_did, Did::new("did:exo:agent").unwrap());
+        assert_eq!(attestation.subject_public_key, subject_keypair().public);
+        assert!(!attestation.signed_bytes.is_empty());
+        assert_eq!(attestation.validation_now, signed_time);
+        assert_ne!(attestation.validation_now, receipt.created_at);
+        let decoded = receipt.verify_subject_attestation().unwrap();
+        assert_eq!(decoded.validation_now, signed_time);
+        assert!(
+            subject_attestation_pairs_with_submitted_action(
+                receipt,
+                submitted_action_id,
+                submitted_signed_bytes,
+            ),
+            "stored subject attestation must be the one signed for the submitted action"
+        );
+        receipt
+            .verify_signed_payload(&validator_keypair().public)
+            .unwrap();
+
+        let mut moved_time = receipt.clone();
+        moved_time
+            .subject_attestation
+            .as_mut()
+            .unwrap()
+            .validation_now = receipt.created_at;
+        assert!(moved_time.verify_subject_attestation().is_err());
+        assert!(
+            moved_time
+                .verify_signed_payload(&validator_keypair().public)
+                .is_err()
+        );
+
+        let mut stripped = receipt.clone();
+        stripped.subject_attestation = None;
+        assert!(stripped.verify_subject_attestation().is_err());
+        assert!(
+            stripped
+                .verify_signed_payload(&validator_keypair().public)
+                .is_err()
+        );
+    }
+
+    /// Pairing must reject a second valid signed action that uses the same
+    /// credential and the same signed time but a different action ID, on both
+    /// emit routes, for the returned and the persisted Deny receipt.
+    #[tokio::test]
+    async fn deny_receipt_subject_attestation_pairing_rejects_other_action_same_signer_and_time() {
+        // Route 1: LYNK usage-receipt emit, revoked credential.
+        let dir = tempfile::tempdir().unwrap();
+        let finality_store = Arc::new(Mutex::new(
+            crate::store::SqliteDagStore::open(dir.path()).unwrap(),
+        ));
+        let state = fresh_state_with_finality_store(Arc::clone(&finality_store));
+        let credential = lynk_credential();
+        let credential_id = credential.id().unwrap();
+        {
+            let kp = issuer_keypair();
+            let mut registry = state.registry.lock().unwrap();
+            registry.put_credential(credential.clone()).unwrap();
+            let revocation = revoke_avc(
+                credential_id,
+                Did::new("did:exo:issuer").unwrap(),
+                AvcRevocationReason::IssuerRevoked,
+                Timestamp::new(1_100_000, 0),
+                |bytes| kp.sign(bytes),
+            )
+            .unwrap();
+            registry.put_revocation(revocation).unwrap();
+        }
+        let request = lynk_emit_request_for_evidence(
+            credential,
+            lynk_usage_evidence(LlmUsageCustodyMode::ReceiptMinimized),
+        );
+        let response = post_lynk_emit_request(avc_router(Arc::clone(&state)), &request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(response).await).unwrap();
+        assert_eq!(parsed.receipt.decision, AvcDecision::Deny);
+        let persisted = state
+            .registry
+            .lock()
+            .unwrap()
+            .get_receipt(&parsed.receipt.receipt_id)
+            .expect("LYNK denial must persist the deny receipt");
+
+        let mut other_validation = request.validation.clone();
+        let original_id = submitted_action_id(&request.validation);
+        let other_action = other_validation.action.as_mut().unwrap();
+        other_action.action_id = Hash256::from_bytes([0x67; 32]);
+        assert_ne!(other_action.action_id, original_id);
+        let other_id = other_action.action_id;
+        assert_eq!(other_validation.now, request.validation.now);
+        let other_bytes = submitted_action_signed_bytes(&other_validation);
+        let other_signature = sign_action(&other_validation, &subject_keypair());
+        assert!(crypto::verify(
+            &other_bytes,
+            &other_signature,
+            subject_keypair().public_key()
+        ));
+        assert_ne!(
+            other_bytes,
+            submitted_action_signed_bytes(&request.validation)
+        );
+        for receipt in [&parsed.receipt, &persisted] {
+            let attestation = receipt.subject_attestation.as_ref().unwrap();
+            // Same signer and same signed time: the weaker comparison passes.
+            assert_eq!(attestation.subject_public_key, subject_keypair().public);
+            assert_eq!(attestation.validation_now, other_validation.now);
+            assert!(subject_attestation_pairs_with_submitted_action(
+                receipt,
+                original_id,
+                &submitted_action_signed_bytes(&request.validation),
+            ));
+            assert!(!subject_attestation_pairs_with_submitted_action(
+                receipt,
+                other_id,
+                &other_bytes,
+            ));
+        }
+
+        // Route 2: receipt emit, permission-denied action after an Allow.
+        let dir2 = tempfile::tempdir().unwrap();
+        let finality_store2 = Arc::new(Mutex::new(
+            crate::store::SqliteDagStore::open(dir2.path()).unwrap(),
+        ));
+        let state2 = fresh_state_with_finality_store(Arc::clone(&finality_store2));
+        let credential2 = baseline_credential();
+        state2
+            .registry
+            .lock()
+            .unwrap()
+            .put_credential(credential2.clone())
+            .unwrap();
+        let allow_request = AvcValidationRequest {
+            credential: credential2.clone(),
+            action: Some(baseline_action(Did::new("did:exo:agent").unwrap())),
+            now: Timestamp::new(1_500_000, 0),
+        };
+        let mut deny_action = baseline_action(Did::new("did:exo:agent").unwrap());
+        deny_action.action_id = Hash256::from_bytes([0x66; 32]);
+        deny_action.requested_permission = Permission::Write;
+        let deny_request = AvcValidationRequest {
+            credential: credential2,
+            action: Some(deny_action),
+            now: Timestamp::new(1_500_000, 0),
+        };
+        let app = avc_router(Arc::clone(&state2));
+        let allow_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/avc/receipts/emit")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&EmitReceiptRequest {
+                            validation: allow_request.clone(),
+                            subject_signature: sign_action(&allow_request, &subject_keypair()),
+                            subject_public_key: None,
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allow_response.status(), StatusCode::OK);
+        let deny_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/avc/receipts/emit")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&EmitReceiptRequest {
+                            validation: deny_request.clone(),
+                            subject_signature: sign_action(&deny_request, &subject_keypair()),
+                            subject_public_key: None,
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(deny_response.status(), StatusCode::OK);
+        let deny_parsed: EmitReceiptResponse =
+            serde_json::from_slice(&read_body(deny_response).await).unwrap();
+        assert_eq!(deny_parsed.receipt.decision, AvcDecision::Deny);
+        let stored = state2
+            .registry
+            .lock()
+            .unwrap()
+            .get_receipt(&deny_parsed.receipt.receipt_id)
+            .expect("denial must persist the deny receipt");
+
+        let mut other_deny = deny_request.clone();
+        let other_action = other_deny.action.as_mut().unwrap();
+        other_action.action_id = Hash256::from_bytes([0x68; 32]);
+        let other_id = other_action.action_id;
+        assert_ne!(other_id, submitted_action_id(&deny_request));
+        assert_eq!(other_deny.now, deny_request.now);
+        assert_eq!(other_deny.credential, deny_request.credential);
+        let other_bytes = submitted_action_signed_bytes(&other_deny);
+        let other_signature = sign_action(&other_deny, &subject_keypair());
+        assert!(crypto::verify(
+            &other_bytes,
+            &other_signature,
+            subject_keypair().public_key()
+        ));
+        for receipt in [&deny_parsed.receipt, &stored] {
+            let attestation = receipt.subject_attestation.as_ref().unwrap();
+            // Same signer and same signed time: the weaker comparison passes.
+            assert_eq!(attestation.subject_public_key, subject_keypair().public);
+            assert_eq!(attestation.validation_now, other_deny.now);
+            assert!(subject_attestation_pairs_with_submitted_action(
+                receipt,
+                submitted_action_id(&deny_request),
+                &submitted_action_signed_bytes(&deny_request),
+            ));
+            assert!(!subject_attestation_pairs_with_submitted_action(
+                receipt,
+                other_id,
+                &other_bytes,
+            ));
+        }
+    }
+
     #[tokio::test]
     async fn avc_llm_usage_receipts_emit_persists_signed_deny_receipt_for_revoked_credential() {
         let dir = tempfile::tempdir().unwrap();
@@ -9682,6 +9968,36 @@ mod tests {
         assert_eq!(
             state.registry.lock().unwrap().receipt_chain_head(),
             Some(parsed.receipt.receipt_id)
+        );
+        let submitted_id = submitted_action_id(&request.validation);
+        let submitted_bytes = submitted_action_signed_bytes(&request.validation);
+        assert_eq!(
+            parsed
+                .receipt
+                .subject_attestation
+                .as_ref()
+                .map(|attestation| attestation.subject_signature.clone()),
+            Some(request.subject_signature.clone()),
+            "returned attestation must carry the signature submitted with the request"
+        );
+        assert_deny_receipt_preserves_subject_attestation(
+            &parsed.receipt,
+            request.validation.now,
+            submitted_id,
+            &submitted_bytes,
+        );
+        let persisted = state
+            .registry
+            .lock()
+            .unwrap()
+            .get_receipt(&parsed.receipt.receipt_id)
+            .expect("LYNK denial must persist the deny receipt");
+        assert_eq!(persisted, parsed.receipt);
+        assert_deny_receipt_preserves_subject_attestation(
+            &persisted,
+            request.validation.now,
+            submitted_id,
+            &submitted_bytes,
         );
         let finality_receipt_hash = parse_hash_anyhow(
             parsed
@@ -13139,7 +13455,28 @@ mod tests {
                 .get_receipt(&deny_parsed.receipt.receipt_id)
                 .expect("denial must persist the deny receipt");
             assert_eq!(stored, deny_parsed.receipt);
+            assert_deny_receipt_preserves_subject_attestation(
+                &stored,
+                deny_request.now,
+                submitted_action_id(&deny_request),
+                &submitted_action_signed_bytes(&deny_request),
+            );
         }
+        assert_eq!(
+            deny_parsed
+                .receipt
+                .subject_attestation
+                .as_ref()
+                .map(|attestation| attestation.subject_signature.clone()),
+            Some(sign_action(&deny_request, &subject_keypair())),
+            "returned attestation must carry the signature submitted with the request"
+        );
+        assert_deny_receipt_preserves_subject_attestation(
+            &deny_parsed.receipt,
+            deny_request.now,
+            submitted_action_id(&deny_request),
+            &submitted_action_signed_bytes(&deny_request),
+        );
 
         let fetched = app
             .clone()
@@ -13159,6 +13496,19 @@ mod tests {
         let fetched_receipt: AvcTrustReceipt =
             serde_json::from_slice(&read_body(fetched).await).unwrap();
         assert_eq!(fetched_receipt, deny_parsed.receipt);
+        assert_deny_receipt_preserves_subject_attestation(
+            &fetched_receipt,
+            deny_request.now,
+            submitted_action_id(&deny_request),
+            &submitted_action_signed_bytes(&deny_request),
+        );
+        let allow_attestation = allow_parsed
+            .receipt
+            .subject_attestation
+            .as_ref()
+            .expect("Allow receipt must carry the subject attestation");
+        assert_eq!(allow_attestation.validation_now, allow_request.now);
+        allow_parsed.receipt.verify_subject_attestation().unwrap();
 
         let finality_hash = parse_hash_anyhow(
             deny_parsed

@@ -37,6 +37,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   passes when both required documents are visible and fails only when it cannot
   confirm them. A regression test,
   `tools/test_docs_gate.sh`, covers these cases.
+- Add subject-attestation coverage for receipt commitment mutations, a
+  stable subject-attested payload vector, and Deny receipts that keep the
+  subject-signed time distinct from the trusted receipt time. Persistence
+  checks on both emit routes compare the returned and stored attestations
+  with the original submitted action ID and the exact bytes signed for that
+  request, and a negative test shows that a second valid signed action with
+  the same credential and timestamp does not pair. Independent offline
+  acceptance remains with #917. (#897)
 
 ### Changed
 
