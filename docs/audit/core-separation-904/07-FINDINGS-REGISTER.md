@@ -359,6 +359,24 @@ under `docs/audit/`. #941 added none. It changed eleven files: three
 lockfiles, five CGR proof fixture files, the pinned guest image
 identifier in `crates/exo-proofs/src/cgr_guest_image.rs`,
 `tools/test_verify_release_sbom.sh` and the changelog.
+It was compared again on 2026-12-29 at `2fdf7899`, the commit John
+proposed on [#893](https://github.com/exochain/exochain/pull/893) as the
+0.4.0 candidate, seven commits after `61f8ed82`. At `2fdf7899` 195 files
+differ, 36 of them new, none removed or renamed, so `main` tracks 3,211
+paths. The fifteen new files are `.github/workflows/docs-gate.yml`,
+`tools/test_docs_gate.sh` and thirteen under `crates/exo-verify/`: signing
+vectors and their script, a signing profile, a rotation review fixture set
+and a test time-stamp authority. The seven commits also changed
+`crates/exo-verify/` sources, examples and tests, `.github/workflows/ci.yml`
+(Gate 2 split into parallel debug and release jobs, a docs gate test
+step and a stricter final aggregate check), the root
+`Cargo.toml` (a test profile setting for `curve25519-dalek`), tests in
+`crates/exo-node/src/avc.rs`, four tests under `tools/`, `README.md`,
+`CHANGELOG.md` and `CONTRIBUTING.md`. Apart from `ci.yml`, whose changes
+leave Gates 6 and 7 as they were, none of these files carries the
+findings in the table below, so the table is unchanged at `2fdf7899`,
+except that the [run at `2fdf7899`](https://github.com/exochain/exochain/actions/runs/50138417886)
+passed as a whole, Gates 6 and 7 included.
 This was a check of the differences, not a re-audit; line numbers in
 parts 1 to 6 are for `e6ecf438`.
 
@@ -372,7 +390,8 @@ parts 1 to 6 are for `e6ecf438`.
 
 **This check has to be repeated.** The direction asks
 for the final integrated source, and that does not exist yet: #903 has no preparation
-branch and #893 is not reconciled with `main`.
+branch, and #893 has not yet been refreshed on the proposed `2fdf7899`
+candidate.
 
 ### Technical re-review, 2026-12-15
 
