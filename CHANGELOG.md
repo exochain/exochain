@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The release workflow compares the live canonical SBOM digest with the digest
+  pinned in `tools/test_verify_release_sbom.sh` at the dispatched commit, and
+  stops before any registry write if either is missing or malformed or they
+  differ. `governance/releases/v0.4.0/RC.md` records the refreshed release
+  gates and treats `2fdf7899` as the preparation baseline.
 - Pull requests targeting `main` must update `README.md` and `CHANGELOG.md`.
   The `docs-gate` CI check enforces this. The `skip-docs-gate` label is a
   documented bypass for the rare case where those files should not change,

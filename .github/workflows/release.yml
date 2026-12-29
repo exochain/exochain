@@ -1284,7 +1284,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      canonical_sbom_sha256: ${{ steps.validate-sbom.outputs.canonical_sbom_sha256 }}
+      canonical_sbom_sha256: ${{ steps.compare-sbom-digest.outputs.verified_sbom_sha256 }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         env:
@@ -1490,6 +1490,161 @@ jobs:
               --forbid-prefix "$RUNNER_TEMP")"
           [[ "$canonical_sbom_sha256" =~ ^[0-9a-f]{64}$ ]]
           printf 'canonical_sbom_sha256=%s\n' "$canonical_sbom_sha256" >> "$GITHUB_OUTPUT"
+      # Blocking comparison of the live canonical SBOM digest with the digest
+      # reviewed for this exact commit. The single source of truth for the
+      # pinned digest is the expected_digest assignment that Gate 10 enforces
+      # in tools/test_verify_release_sbom.sh, read from the immutable
+      # dispatched commit and never from the working tree or a dispatch input.
+      # This job runs no build or package lifecycle; the only earlier Cargo use
+      # is locked metadata resolution. attest-release needs this job and every
+      # operation=release publisher needs attest-release, directly or not.
+      - name: Require live canonical SBOM digest to match pinned digest
+        id: compare-sbom-digest
+        env:
+          BASH_ENV: /dev/null
+          ENV: /dev/null
+          CDPATH: ""
+          LD_PRELOAD: ""
+          LD_AUDIT: ""
+          LD_LIBRARY_PATH: ""
+          GLIBC_TUNABLES: ""
+          GCONV_PATH: ""
+          LOCPATH: ""
+          EXPECTED_COMMIT_SHA: ${{ needs.validate-release-inputs.outputs.commit_sha }}
+          EXPECTED_TAG_COMMIT_SHA: ${{ needs.verify-signed-tag.outputs.tag_commit_sha }}
+          RELEASE_VERSION: ${{ needs.validate-release-inputs.outputs.version }}
+          LIVE_SBOM_SHA256: ${{ steps.validate-sbom.outputs.canonical_sbom_sha256 }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          live_digest="${LIVE_SBOM_SHA256:-}"
+          pinned_digest=""
+          dispatch_sha="${GITHUB_SHA:-}"
+          release_workspace="${GITHUB_WORKSPACE:-}"
+          pin_source=tools/test_verify_release_sbom.sh
+
+          shown() {
+            if [ -z "$1" ]; then
+              printf '<missing>'
+            else
+              printf '%q' "$1"
+            fi
+          }
+          report() {
+            local line
+            line="$(printf 'live canonical SBOM digest:   %s\npinned canonical SBOM digest: %s\nSBOM digest comparison:       %s' \
+              "$(shown "$live_digest")" "$(shown "$pinned_digest")" "$1")"
+            printf '%s\n' "$line"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              printf '### Canonical SBOM digest comparison\n\n    %s\n\nCommit: %s\n' \
+                "${line//$'\n'/$'\n    '}" "$(shown "$dispatch_sha")" >> "$GITHUB_STEP_SUMMARY" || true
+            fi
+          }
+          refuse() {
+            report "FAIL ($1)"
+            printf '::error::Canonical SBOM digest comparison failed: %s\n' "$1" >&2
+            exit 1
+          }
+          trusted_git() {
+            /usr/bin/env -i \
+              GIT_CONFIG_GLOBAL=/dev/null \
+              GIT_CONFIG_NOSYSTEM=1 \
+              GIT_NO_REPLACE_OBJECTS=1 \
+              /usr/bin/git --no-replace-objects \
+                -c core.fsmonitor=false \
+                -c core.untrackedCache=false \
+                -c core.ignoreStat=false \
+                -C "$release_workspace" "$@"
+          }
+
+          [[ "$release_workspace" == /* ]] && [ -d "$release_workspace" ] \
+            || refuse "release workspace is unavailable"
+          [[ "$dispatch_sha" =~ ^[0-9a-f]{40}$ ]] || refuse "dispatched commit is missing or malformed"
+          # Deferred so that both digests are printed whenever the pin is readable.
+          binding_error=""
+          if [ "${EXPECTED_COMMIT_SHA:-}" != "$dispatch_sha" ]; then
+            binding_error="validated commit differs from the dispatched commit"
+          elif [ "${EXPECTED_TAG_COMMIT_SHA:-}" != "$dispatch_sha" ]; then
+            binding_error="signed tag commit differs from the dispatched commit"
+          fi
+          [ "$(trusted_git cat-file -t "$dispatch_sha" || true)" = commit ] \
+            || refuse "dispatched object is not a readable commit"
+
+          entry="$(trusted_git ls-tree --full-tree "$dispatch_sha" -- "$pin_source")" \
+            || refuse "cannot read the dispatched commit tree"
+          [[ "$entry" =~ ^100(644|755)\ blob\ ([0-9a-f]{40})$'\t'"$pin_source"$ ]] \
+            || refuse "pinned digest source is missing or is not a regular file"
+          blob="${BASH_REMATCH[2]}"
+          source_bytes="$(trusted_git cat-file blob "$blob" && printf '\036')" \
+            || refuse "cannot read the pinned digest source"
+          [[ "$source_bytes" == *$'\036' ]] || refuse "pinned digest source was truncated"
+          source_bytes="${source_bytes%$'\036'}"
+          actual_blob="$(printf '%s' "$source_bytes" | trusted_git hash-object --no-filters --stdin)" \
+            || refuse "cannot hash the pinned digest source"
+          [ "$actual_blob" = "$blob" ] || refuse "pinned digest source does not match its Git object"
+
+          # Accept only the one assignment and the one Gate 10 comparison that
+          # enforces it, so the value read here is the value Gate 10 checks.
+          gate_check='[ "$digest_one" = "$expected_digest" ] && [ "$digest_two" = "$expected_digest" ] \'
+          gate_fail='  || fail "'
+          pin_count=0
+          check_count=0
+          previous=""
+          gate_error=""
+          version_count=0
+          pinned_version=""
+          while IFS= read -r line; do
+            prior="$previous"
+            previous="$line"
+            if [ "$prior" = "$gate_check" ]; then
+              if [[ "$line" != "$gate_fail"?*'"' ]]; then
+                gate_error="Gate 10 comparison does not fail closed"
+              fi
+              check_count=$((check_count + 1))
+            fi
+            if [[ "$line" =~ ^[[:space:]]*# ]]; then
+              continue
+            fi
+            if [[ "$line" == *expected_digest* ]]; then
+              if [[ "$line" == expected_digest=* ]]; then
+                pin_count=$((pin_count + 1))
+                pinned_digest="${line#expected_digest=}"
+              elif [ "$line" = "$gate_check" ]; then
+                if [[ "$prior" != expected_digest=* ]]; then
+                  gate_error="Gate 10 comparison does not immediately follow the pin"
+                fi
+              else
+                refuse "unrecognized use of expected_digest in the pinned digest source"
+              fi
+            fi
+            if [[ "$line" == *reviewed_version* ]]; then
+              case "$line" in
+                reviewed_version=*)
+                  version_count=$((version_count + 1))
+                  pinned_version="${line#reviewed_version=}" ;;
+                '[ "$workspace_version" = "$reviewed_version" ] \'|\
+                '  || fail "workspace version $workspace_version does not match reviewed SBOM corpus version $reviewed_version"'|\
+                '    --version "$reviewed_version" \') ;;
+                *) refuse "unrecognized use of reviewed_version in the pinned digest source" ;;
+              esac
+            fi
+          done <<<"$source_bytes"
+
+          [ -z "$binding_error" ] || refuse "$binding_error"
+          [ "$pin_count" -ge 1 ] || refuse "pinned digest is missing"
+          [ "$pin_count" -eq 1 ] || refuse "pinned digest is assigned more than once"
+          [ -n "$pinned_digest" ] || refuse "pinned digest is empty"
+          [[ "$pinned_digest" =~ ^[0-9a-f]{64}$ ]] || refuse "pinned digest is malformed"
+          [ -z "$gate_error" ] || refuse "$gate_error"
+          [ "$check_count" -eq 1 ] || refuse "pinned digest is not enforced by the Gate 10 comparison"
+          [ "$version_count" -eq 1 ] && [[ "$pinned_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || refuse "pinned digest version is missing or malformed"
+          [ "${RELEASE_VERSION:-}" = "$pinned_version" ] || refuse "release version differs from the pinned digest version"
+          [ -n "$live_digest" ] || refuse "live digest is missing"
+          [[ "$live_digest" =~ ^[0-9a-f]{64}$ ]] || refuse "live digest is malformed"
+          [ "$live_digest" = "$pinned_digest" ] || refuse "live digest does not match the pinned digest"
+          report "PASS (exact match)"
+          printf 'verified_sbom_sha256=%s\n' "$live_digest" >> "$GITHUB_OUTPUT"
       - name: Upload canonical validated SBOM artifacts
         env:
           LD_PRELOAD: ""

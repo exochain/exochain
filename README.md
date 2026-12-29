@@ -78,6 +78,7 @@ The `v0.2.7` GitHub Release states that each native archive contains 29 legacy `
 
 - Next governed release through the signed-tag, approval, publication, SBOM, and attestation workflow in `.github/workflows/release.yml`
 - CycloneDX SBOM generation and SLSA supply-chain attestation are configured in CI/release workflows; published release artifacts are not claimed until a GitHub Release exists
+- Live releases stop before any registry write unless the canonical SBOM digest matches the reviewed digest pinned in `tools/test_verify_release_sbom.sh`; see `governance/releases/v0.4.0/RC.md`
 - Agent passport API and trust receipt endpoints on exo-node
 - National AI Policy Framework compliance extensions
 
