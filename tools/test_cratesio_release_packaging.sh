@@ -322,16 +322,198 @@ if grep -E '^[[:space:]]+exo-(core|node|identity|consent|authority|dag|proofs|ga
   fail "release publish loop must use final exochain-* package names, not legacy exo-* names"
 fi
 
-stale_cargo_selectors="$fixture_dir/stale-cargo-selectors.out"
-if rg -n -- 'cargo [^\n]*(^|[[:space:]])(-p|--packages)[[:space:]]+(exo-[A-Za-z0-9_-]+|decision-forum)([[:space:]]|$)' .github tools crates Dockerfile deploy >"$stale_cargo_selectors"; then
-  cat "$stale_cargo_selectors" >&2
-  fail "Cargo package selectors in CI/tools must use final exochain-* package names"
+# These two scans used `if rg ...; then fail`. That passes whenever ripgrep does
+# not complete: exit 2 when a path cannot be read, and exit 127 when ripgrep is
+# not installed, which is the case on the CI runner. Use git grep, which ships
+# with git and reads tracked files only, so untracked or ignored files cannot
+# change the result. Check that every expected root exists, and treat any exit
+# status other than 0 (match) or 1 (no match) as a failure. To drop a root,
+# remove it from selector_scan_roots on purpose.
+#
+# The scans read the tree of the commit the checkout resolved to, not the files
+# on disk, so a file that cannot be read, or a working-tree edit, cannot change
+# what is scanned. The roots are checked against that same tree. Anything the
+# scanner prints on stderr fails the scan by name, whatever its exit status.
+selector_scan_roots=(.github tools crates Dockerfile deploy)
+
+# selector_scan_commit: the commit HEAD resolves to. Call it once for each
+# repository and pass the result to the root check and to every scan, so they
+# all read the same tree.
+selector_scan_commit() {
+  git rev-parse --verify --quiet 'HEAD^{commit}' \
+    || fail "selector scan cannot resolve the checked-out commit"
+}
+
+# require_selector_roots <commit> <root...>
+require_selector_roots() {
+  local commit="$1" root
+  shift
+  for root in "$@"; do
+    git cat-file -e "$commit:$root" 2>/dev/null \
+      || fail "expected scan root is missing from commit $commit: $root"
+  done
+}
+
+# selector_matches <scan name> <pattern> <commit> <pathspec args...>: prints matching
+# lines from the committed tree.
+selector_matches() {
+  local name="$1" pattern="$2" commit="$3" out diagnostics status=0
+  shift 3
+  diagnostics=$(mktemp) || fail "$name: cannot create scanner diagnostics"
+  # The redirection is on the group, so a capture that cannot be opened fails
+  # here and is never read as the scanner's own exit status.
+  {
+    out=$(git grep -nIE -e "$pattern" "$commit" "$@") || status=$?
+  } 2>"$diagnostics" || {
+    rm -f "$diagnostics"
+    fail "$name: cannot set up capture"
+  }
+  if [ -s "$diagnostics" ]; then
+    cat "$diagnostics" >&2
+    rm -f "$diagnostics"
+    fail "$name: scanner printed a diagnostic (git grep exit $status)"
+  fi
+  rm -f "$diagnostics"
+  case "$status" in
+    0) printf '%s\n' "$out" ;;
+    1) ;;
+    *) fail "$name: scan did not complete (git grep exit $status)" ;;
+  esac
+}
+
+# reject_selector_matches <scan name and failure message> <pattern> <commit> <pathspec args...>
+reject_selector_matches() {
+  local message="$1" pattern="$2" out
+  shift 2
+  out=$(selector_matches "$message" "$pattern" "$@") || exit 1
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out" >&2
+    fail "$message"
+  fi
+}
+
+stale_package_selector_pattern='cargo .*(^|[[:space:]])(-p|--packages)[[:space:]]+(exo-[A-Za-z0-9_-]+|decision-forum)([[:space:]]|$)'
+stale_feature_selector_pattern='--features[[:space:]]+exo-[A-Za-z0-9_-]+/'
+
+# The scan must be able to fail: write one stale selector of each kind and the
+# matching current exochain-* selectors; the committed-fixture checks below
+# scan them with the same rejection function the real scan uses. The legacy
+# prefix is kept in a variable so these lines do not match the scan of tools/
+# themselves.
+legacy_prefix="exo"
+selector_fixture_root="$fixture_dir/selector-scan-fixture"
+mkdir -p "$selector_fixture_root/stale" "$selector_fixture_root/current"
+printf '%s\n' "cargo test -p ${legacy_prefix}-core" >"$selector_fixture_root/stale/package.sh"
+printf '%s\n' "cargo build --features ${legacy_prefix}-node/demo" >"$selector_fixture_root/stale/feature.sh"
+printf '%s\n' "cargo test -p ${legacy_prefix}chain-core" >"$selector_fixture_root/current/package.sh"
+printf '%s\n' "cargo build --features ${legacy_prefix}chain-node/demo" >"$selector_fixture_root/current/feature.sh"
+
+# The scan must cover what was committed, not what the working tree holds, and
+# a scanner diagnostic must never pass as a clean no-match. Commit the same
+# fixtures to a throwaway repository and run the production functions there:
+# a known match must be reported even when the file cannot be read from disk, a
+# tree with no stale selectors must pass, a scanner that prints a diagnostic
+# must fail the scan by name, and a root that exists only in the working tree
+# must be rejected. commit_fixture_repo uses plumbing, so no hooks run.
+commit_fixture_repo() {
+  local repo="$1" tree commit
+  git -C "$repo" init -q
+  git -C "$repo" add -A
+  tree=$(git -C "$repo" write-tree)
+  commit=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
+    GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
+    git -C "$repo" commit-tree "$tree" -m fixture)
+  git -C "$repo" update-ref HEAD "$commit"
+}
+
+selector_repo="$fixture_dir/selector-repo"
+mkdir -p "$selector_repo/stale" "$selector_repo/current"
+cp "$selector_fixture_root/stale/package.sh" "$selector_fixture_root/stale/feature.sh" "$selector_repo/stale/"
+cp "$selector_fixture_root/current/package.sh" "$selector_fixture_root/current/feature.sh" "$selector_repo/current/"
+commit_fixture_repo "$selector_repo"
+selector_repo_commit=$(cd "$selector_repo" && selector_scan_commit)
+mkdir -p "$selector_repo/untracked"
+printf '%s\n' "cargo test -p ${legacy_prefix}chain-core" >"$selector_repo/untracked/package.sh"
+chmod 000 "$selector_repo/stale/package.sh" "$selector_repo/stale/feature.sh"
+
+scanner_shim_dir="$fixture_dir/scanner-shim"
+mkdir -p "$scanner_shim_dir"
+real_git="$(command -v git)"
+cat >"$scanner_shim_dir/git" <<SHIM
+#!/usr/bin/env bash
+if [ "\$1" = grep ]; then
+  echo "fatal: synthetic scanner diagnostic" >&2
+  exit 1
+fi
+exec "$real_git" "\$@"
+SHIM
+chmod +x "$scanner_shim_dir/git"
+
+for selector_pattern in "$stale_package_selector_pattern" "$stale_feature_selector_pattern"; do
+  selector_out=""
+  if selector_out=$(cd "$selector_repo" \
+    && reject_selector_matches "fixture selector scan" "$selector_pattern" "$selector_repo_commit" -- stale 2>&1); then
+    fail "selector scan missed a committed stale selector whose file is unreadable: $selector_pattern"
+  fi
+  [[ "$selector_out" == *stale/* ]] \
+    || fail "selector scan did not report the committed stale selector file: $selector_pattern"
+  (cd "$selector_repo" \
+    && reject_selector_matches "fixture selector scan" "$selector_pattern" "$selector_repo_commit" -- current) \
+    || fail "selector scan rejected a committed tree with no stale selectors: $selector_pattern"
+  if selector_out=$(cd "$selector_repo" && PATH="$scanner_shim_dir:$PATH" \
+    reject_selector_matches "fixture selector scan" "$selector_pattern" "$selector_repo_commit" -- current 2>&1); then
+    fail "selector scan accepted a scanner diagnostic as no match: $selector_pattern"
+  fi
+  [[ "$selector_out" == *"fixture selector scan"* ]] \
+    || fail "selector scan diagnostic failure did not name the scan: $selector_pattern"
+done
+# The scan captures what the scanner prints on stderr. When that capture cannot
+# be set up, the shell returns 1 without starting the scanner, and 1 reads as
+# no match. Replace mktemp with one that fails, then with one that names a file
+# that cannot be opened, and require a failure that names the broken step. The
+# loop above passed each pattern on this same clean tree, so each selector is
+# broken here on its own. List every gap before failing.
+mkdir "$fixture_dir/mktemp-fails" "$fixture_dir/mktemp-unopenable"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$fixture_dir/mktemp-fails/mktemp"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s"\n' "$fixture_dir/no-such-directory/diagnostics" \
+  >"$fixture_dir/mktemp-unopenable/mktemp"
+chmod +x "$fixture_dir/mktemp-fails/mktemp" "$fixture_dir/mktemp-unopenable/mktemp"
+capture_gaps=()
+for selector_pattern in "$stale_package_selector_pattern" "$stale_feature_selector_pattern"; do
+  for capture_case in \
+    "mktemp-fails|fixture selector scan: cannot create scanner diagnostics" \
+    "mktemp-unopenable|fixture selector scan: cannot set up capture"; do
+    if selector_out=$(cd "$selector_repo" && PATH="$fixture_dir/${capture_case%%|*}:$PATH" \
+      reject_selector_matches "fixture selector scan" "$selector_pattern" "$selector_repo_commit" -- current 2>&1); then
+      capture_gaps+=("passed without scanning (${capture_case%%|*}): $selector_pattern")
+    elif [[ "$selector_out" != *"${capture_case#*|}"* ]]; then
+      capture_gaps+=("did not name the broken step (${capture_case%%|*}): $selector_pattern: $selector_out")
+    fi
+  done
+done
+if ((${#capture_gaps[@]} > 0)); then
+  printf 'selector scan %s\n' "${capture_gaps[@]}" >&2
+  fail "selector scan accepted a capture that could not be set up"
 fi
 
-stale_feature_selectors="$fixture_dir/stale-feature-selectors.out"
-if rg -n -- '--features[[:space:]]+exo-[A-Za-z0-9_-]+/' .github tools crates Dockerfile deploy >"$stale_feature_selectors"; then
-  cat "$stale_feature_selectors" >&2
-  fail "Cargo feature selectors in CI/tools must use final exochain-* package names"
+(cd "$selector_repo" && require_selector_roots "$selector_repo_commit" stale current) \
+  || fail "selector scan root check rejected committed roots"
+if (cd "$selector_repo" && require_selector_roots "$selector_repo_commit" stale untracked) 2>/dev/null; then
+  fail "selector scan root check accepted a root that is not in the committed tree"
 fi
+if (cd "$selector_repo" && require_selector_roots "$selector_repo_commit" stale missing-root) 2>/dev/null; then
+  fail "selector scan root check did not reject a missing root"
+fi
+
+selector_commit=$(selector_scan_commit)
+require_selector_roots "$selector_commit" "${selector_scan_roots[@]}"
+
+reject_selector_matches \
+  "Cargo package selectors in CI/tools must use final exochain-* package names" \
+  "$stale_package_selector_pattern" "$selector_commit" -- "${selector_scan_roots[@]}"
+
+reject_selector_matches \
+  "Cargo feature selectors in CI/tools must use final exochain-* package names" \
+  "$stale_feature_selector_pattern" "$selector_commit" -- "${selector_scan_roots[@]}"
 
 printf 'crates.io release packaging test passed\n'
