@@ -64,7 +64,7 @@ for expected in "StubFixture.tsx" "lib.rs" "index.js"; do
   fi
 done
 
-if (scan_gap_stubs "$tmp_dir/crates" "$tmp_dir/missing-root") >/dev/null 2>&1; then
+if (scan_gap_stubs "$tmp_dir/crates" "$tmp_dir/missing-root.rs") >/dev/null 2>&1; then
   fail "scan did not fail when grep could not read a root"
 fi
 
