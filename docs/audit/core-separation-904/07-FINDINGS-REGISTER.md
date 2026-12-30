@@ -359,7 +359,7 @@ under `docs/audit/`. #941 added none. It changed eleven files: three
 lockfiles, five CGR proof fixture files, the pinned guest image
 identifier in `crates/exo-proofs/src/cgr_guest_image.rs`,
 `tools/test_verify_release_sbom.sh` and the changelog.
-It was compared again on 2026-12-29 at `2fdf7899`, seven commits after
+It was compared again on 2026-12-29 at `2fdf7899`, seven commits (not counting merges) after
 `61f8ed82`. John first proposed that commit on
 [#893](https://github.com/exochain/exochain/pull/893) as the 0.4.0
 candidate, then
@@ -367,7 +367,7 @@ candidate, then
 it is the preparation baseline only, and the tag is to go on the merge
 commit of the release pull request, which does not exist yet. At `2fdf7899` 195 files
 differ, 36 of them new, none removed or renamed, so `main` tracks 3,211
-paths. The fifteen new files are `.github/workflows/docs-gate.yml`,
+paths. The fifteen files new since `61f8ed82` are `.github/workflows/docs-gate.yml`,
 `tools/test_docs_gate.sh` and thirteen under `crates/exo-verify/`: signing
 vectors and their script, a signing profile, a rotation review fixture set
 and a test time-stamp authority. The seven commits also changed
@@ -376,40 +376,62 @@ and a test time-stamp authority. The seven commits also changed
 step and a stricter final aggregate check), the root
 `Cargo.toml` (a test profile setting for `curve25519-dalek`), tests in
 `crates/exo-node/src/avc.rs`, four tests under `tools/`, `README.md`,
-`CHANGELOG.md` and `CONTRIBUTING.md`. Of these, only `ci.yml` changes a
-step that a finding cites, and it changes two of the gates the
+`CHANGELOG.md` and `CONTRIBUTING.md`. This check compared those changes
+with the files and `ci.yml` steps the findings in the table below cite. It
+did not re-check every claim in parts 1 to 6. Among the cited files and
+steps, only `ci.yml` changed, in two of the gates the
 [direction of 2026-12-16](#consolidated-direction-2026-12-16) names:
 
 - **Gate 2**, cited by F-35. The table below maps the step F-35 counted
   to the jobs that now run it.
-- **Gate 9** gained one step, `tools/test_docs_gate.sh`. None of its
-  steps was removed.
+- **Gate 9** gained one step, "Docs gate regression tests"
+  (`tools/test_docs_gate.sh`). None of its steps was removed. In the
+  [Gate 9 job at `5b643fd8`](https://github.com/exochain/exochain/actions/runs/52637576479/job/162891020492)
+  it is step 18 of 76. In the
+  [Gate 9 job at `61f8ed82`](https://github.com/exochain/exochain/actions/runs/49651248292),
+  75 steps, the steps numbered 24 and 51 there are "Hosted GitHub
+  credential transport contract" and "Repo truth and public claims"; they
+  are now 25 and 52, and steps 4 and 5 keep their numbers. The direction's
+  steps 4, 5, 24 and 51 come from the F-40 runs, so they should be matched
+  by name, not by number.
 
 The final aggregate gate now also runs when a gate before it fails, and
-passes only when every gate it waits on succeeded. Gates 6 and 7 are as
-they were. No finding changes. The
+passes only when every gate it waits on succeeded. It does not change the
+direction's rule that skipped, cancelled and unreached steps count as
+uncovered. Gates 6 and 7 are configured as they were. In the
 [run at `2fdf7899`](https://github.com/exochain/exochain/actions/runs/50138417886)
-passed as a whole, Gates 6 and 7 included. That run tested the full tree,
-product trees included, so it shows nothing about how the core behaves
-without them. The direction leaves that evidence to #903, and John's
+the [Gate 6 job](https://github.com/exochain/exochain/actions/runs/50138417886/job/154604116360)
+and the [Gate 7 job](https://github.com/exochain/exochain/actions/runs/50138417886/job/154604115147)
+succeeded, and so did the run as a whole. At `5b643fd8` the
+[push run](https://github.com/exochain/exochain/actions/runs/52637576479)
+and the [pull request run](https://github.com/exochain/exochain/actions/runs/52637582059)
+each passed, Gates 6 and 7 included. Those runs tested the full tree,
+product trees included, so they show nothing about how the core behaves
+without them. The direction asks for that evidence to be posted on #904,
+with its source and candidate commits, removal manifest, commands and an
+unchanged control. John's
 [plan for gathering it](https://github.com/exochain/exochain/issues/903#issuecomment-8194405829)
-is there.
-This was a check of the differences, not a re-audit; line numbers in
-parts 1 to 6 are for `e6ecf438`.
+is on #903.
+No finding's status changes, and every register row stays `open`. This
+comparison does not show that separation is safe, and it authorizes
+nothing. This was a check of the differences, not a re-audit; line
+numbers in parts 1 to 6 are for `e6ecf438`.
 
 | Findings | Change since the audit, at `61f8ed82` and `2fdf7899` |
 | --- | --- |
 | F-1, F-2, F-3, F-10 (`exo-api`), F-11 (migrations), F-12 (`exoforge.rs`), F-17, F-20 | None in the files that carry them |
 | F-8, F-49 | #939 adds a second set of CGR proof fixtures, with a record of how they were generated (`cgr_receipt_fixtures_v3_1.json`); #941 regenerated that set and its record for the rebuilt guest. #939 keeps the two original files as rejection fixtures; those still have no generation record. Tests in `exo-proofs` and `exo-node` still read the folder |
 | F-9 | Control flow reformatted; the bound identifiers are unchanged |
-| F-31 | The advisories seen then were handled in [#914](https://github.com/exochain/exochain/pull/914), and the [run at `195e5a60`](https://github.com/exochain/exochain/actions/runs/45750851054) passed. #939 handled the advisories that followed, one of them (RUSTSEC-2026-0620) by a time-limited exception with a [written disposition](https://github.com/exochain/exochain/blob/1cd1af2012221bf156a74ab0480795c89a415c46/docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md). Gates 6 and 7 failed again at `1cd1af20` on RUSTSEC-2026-0664, which #941 fixed. Both pass in the [run at `61f8ed82`](https://github.com/exochain/exochain/actions/runs/49651248292); that run as a whole did not, because one Gate 16 leg was cancelled and the aggregate gate was skipped |
-| F-35 | At `e6ecf438` F-35 lists at least four `ci.yml` steps that run the two tests reading product files. One of them is Gate 2, a single job running `cargo test --workspace` and `--release` (lines 80 and 82). At `2fdf7899` those two commands run in two jobs, `test-debug` (line 80) and `test-release` (line 92). The job still named "Gate 2 — Test" (lines 94 to 106) runs no tests: it passes only when both of them pass. The other three steps run the same commands, now at lines 251 (Gate 3), 725 (DB integration) and 1123 (Gate 23). All four still run, and a Gate 2 disposition under the direction has to cover both test jobs and the aggregate |
+| F-31 | The advisories seen then were handled in [#914](https://github.com/exochain/exochain/pull/914), and the [run at `195e5a60`](https://github.com/exochain/exochain/actions/runs/45750851054) passed. #939 handled the advisories that followed, one of them (RUSTSEC-2026-0620) by a time-limited exception with a [written disposition](https://github.com/exochain/exochain/blob/1cd1af2012221bf156a74ab0480795c89a415c46/docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md). Gates 6 and 7 failed again at `1cd1af20` on RUSTSEC-2026-0664, which #941 fixed. Both pass in the [run at `61f8ed82`](https://github.com/exochain/exochain/actions/runs/49651248292); that run as a whole did not, because one Gate 16 leg was cancelled and the aggregate gate was skipped. Both also pass at `2fdf7899` and at `5b643fd8`, and those runs passed as a whole |
+| F-35 | At `e6ecf438` F-35 lists at least four `ci.yml` steps that run the two tests reading product files. One of them is Gate 2, a single job running `cargo test --workspace` and `--release` (lines 80 and 82). At `2fdf7899` those two commands run in two jobs, `test-debug` (line 80) and `test-release` (line 92). The job still named "Gate 2 — Test" (lines 94 to 106) runs no tests: it passes only when both of them pass. The other three steps run the same commands, now at lines 251 (Gate 3), 725 (DB integration) and 1123 (Gate 23), so the four counted steps now sit in five jobs. All are still configured, but the Gate 23 step runs only when the path filter reports a change under `crates/`. In the [push run at `2fdf7899`](https://github.com/exochain/exochain/actions/runs/50138417886) all of them ran: `test-debug` step 5, `test-release` step 5, Gate 3 step 8, the DB job's step 12 and, in the [`unaudited-gateway-graphql-api` job](https://github.com/exochain/exochain/actions/runs/50138417886/job/154604115642), Gate 23 step 7. At `5b643fd8`, which changes no file under `crates/`, the first four ran and the Gate 23 step was skipped, in the [push run](https://github.com/exochain/exochain/actions/runs/52637576479/job/162891020543) and in the [pull request run](https://github.com/exochain/exochain/actions/runs/52637582059/job/162891038187). Under the direction a skipped step counts as uncovered, so the Gate 23 case is covered only where that step ran on both the control and the removal candidate. A Gate 2 disposition has to cover both test jobs and the aggregate |
 | F-38 | Both node and root images moved to Rust 1.98.1, the declared minimum moved from 1.85 to 1.94.0, and Gate 24 now tests it. `release.yml` was not re-read |
 
-**This check has to be repeated.** The direction asks
-for the final integrated source, and that does not exist yet: #903 has no preparation
-branch, and the 0.4.0 tag target, the merge commit of the release pull
-request, has not been made. This record is not part of 0.4.0.
+**This check has to be repeated.** The direction asks for applicability
+to be refreshed against the integrated source, and `main` keeps moving.
+Separately, the 0.4.0 tag is to go on the merge commit of the release
+pull request, which has not been made. This record does not go into
+0.4.0: it is to merge after that tag, with its README and changelog
+entries.
 
 ### Technical re-review, 2026-12-15
 
