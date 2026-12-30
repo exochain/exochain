@@ -16,10 +16,14 @@ the verified digest before the release is created.
 
 import copy
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -426,7 +430,10 @@ class RecordDigestTest(unittest.TestCase):
     def test_record_states_the_pinned_digest(self):
         digest = check_record_digest(self.pin_source, self.record)
         self.assertRegex(digest, r"^[0-9a-f]{64}$")
-        self.assertEqual(digest, RC_BASELINE_DIGEST)
+        baseline = labeled_digest(record_section(self.record, RC_BASELINE_HEADING),
+                                  RC_BASELINE_LABEL, "preparation baseline",
+                                  sole_digest=False)
+        self.assertEqual(baseline, RC_BASELINE_DIGEST)
 
     def test_changed_candidate_value_alone_is_rejected(self):
         digest = check_record_digest(self.pin_source, self.record)
@@ -450,7 +457,7 @@ class RecordDigestTest(unittest.TestCase):
         digest = check_record_digest(self.pin_source, self.record)
         other = ("0" if digest[0] != "0" else "1") + digest[1:]
         candidate = self.candidate_statement(digest)
-        baseline = self.baseline_statement(digest)
+        baseline = self.baseline_statement(RC_BASELINE_DIGEST)
         self.assertEqual(self.record.count(candidate), 1)
         self.assertEqual(self.record.count(baseline), 1)
         changed_pin = self.pin_source.replace(f"expected_digest={digest}", f"expected_digest={other}")
@@ -477,6 +484,56 @@ class RecordDigestTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 check_record_digest(changed_pin, self.record)
 
+    def test_valid_candidate_refresh_preserves_history(self):
+        digest = check_record_digest(self.pin_source, self.record)
+        distinct = [character * 64 for character in "012345"
+                    if character * 64 not in (digest, RC_BASELINE_DIGEST)]
+        fresh, drift = distinct[:2]
+        original = self.record.encode("utf-8")
+        statement = self.candidate_statement(digest).encode("utf-8")
+        self.assertEqual(original.count(statement), 1)
+        before, after = original.split(statement)
+
+        def candidate(value):
+            return (before + self.candidate_statement(value).encode("utf-8") + after).decode("utf-8")
+
+        def pin(value):
+            old = f"expected_digest={digest}\n"
+            self.assertEqual(self.pin_source.count(old), 1)
+            return self.pin_source.replace(old, f"expected_digest={value}\n")
+
+        refreshed = candidate(fresh)
+        refreshed_pin = pin(fresh)
+        self.assertEqual(check_record_digest(refreshed_pin, refreshed), fresh)
+        historical = self.baseline_statement(RC_BASELINE_DIGEST)
+        old_history = original.split(RC_CANDIDATE_HEADING.encode("utf-8"))[0]
+        new_history = refreshed.encode("utf-8").split(RC_CANDIDATE_HEADING.encode("utf-8"))[0]
+        self.assertEqual(new_history, old_history)
+        self.assertIn(historical.encode("utf-8"), new_history)
+        refreshed_statement = self.candidate_statement(fresh).encode("utf-8")
+        self.assertEqual(refreshed.encode("utf-8").split(refreshed_statement), [before, after])
+
+        cases = {
+            "candidate only": (self.pin_source, refreshed, "candidate digest"),
+            "pin only": (refreshed_pin, self.record, "candidate digest"),
+            "candidate only after refresh": (refreshed_pin, candidate(drift), "candidate digest"),
+            "pin only after refresh": (pin(drift), refreshed, "candidate digest"),
+            "baseline rewritten to refreshed candidate": (
+                refreshed_pin, refreshed.replace(historical, self.baseline_statement(fresh)),
+                "preparation-baseline digest"),
+            "baseline rewritten after refresh": (
+                refreshed_pin, refreshed.replace(historical, self.baseline_statement(drift)),
+                "preparation-baseline digest"),
+        }
+        for label, (pin_source, record, reason) in cases.items():
+            with self.subTest(label):
+                with self.assertRaises(AssertionError) as caught:
+                    check_record_digest(pin_source, record)
+                self.assertIn(reason, str(caught.exception))
+        print(f"release record refresh: new candidate and matching pin {fresh} ACCEPTED; "
+              f"historical digest {RC_BASELINE_DIGEST} byte-identical")
+        print(f"release record refresh: candidate-only drift, pin-only drift and baseline edits "
+              f"REJECTED ({len(cases)} cases)")
 
 INVENTORY = "Validate exact GitHub release asset inventory"
 CREATE = "Create release"
@@ -652,5 +709,140 @@ class AttachmentReadbackTest(unittest.TestCase):
                     check_attachment_structure(changed)
 
 
+def check_real_attachment():
+    """Run the release inventory program on the validator's actual canonical outputs."""
+    pin_source = (ROOT / PIN_PATH).read_text()
+    pins = re.findall(r"(?m)^expected_digest=(\S*)$", pin_source)
+    require(len(pins) == 1 and re.fullmatch(r"[0-9a-f]{64}", pins[0]) is not None,
+            "pinned digest source must assign exactly one well-formed expected_digest")
+    reviewed_pin = pins[0]
+    versions = re.findall(r"(?m)^reviewed_version=(\S+)$", pin_source)
+    require(len(versions) == 1, "pinned digest source must assign one reviewed version")
+    version = versions[0]
+    workflow = load_workflow()
+    check_attachment_structure(workflow)
+    program = inventory_program(release_step(workflow, INVENTORY)[1])
+
+    git = ["/usr/bin/git", "-C", str(ROOT)]
+    subprocess.run([*git, "diff", "--quiet", "HEAD", "--", "Cargo.toml", "Cargo.lock", "crates/"],
+                   check=True)
+    untracked = subprocess.run([*git, "ls-files", "--others", "--exclude-standard", "--",
+                                "crates/", ":(exclude,glob)crates/**/*.cdx.json"],
+                               check=True, capture_output=True, text=True).stdout
+    require(not untracked.strip(), "untracked SBOM source inputs are absent from HEAD")
+    workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())
+    require(workspace["workspace"]["package"]["version"] == version,
+            "workspace version does not match the reviewed SBOM corpus version")
+    cargo = shutil.which("cargo")
+    require(cargo is not None, "Cargo is unavailable")
+    tool = subprocess.run([cargo, "cyclonedx", "--version"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    require(tool == "cargo-cyclonedx-cyclonedx 0.5.9", "cargo-cyclonedx must be exactly 0.5.9")
+
+    def run(command, **kwargs):
+        result = subprocess.run(command, capture_output=True, text=True, **kwargs)
+        require(result.returncode == 0,
+                f"{command[0]} failed ({result.returncode}):\n{result.stdout}{result.stderr}")
+        return result
+
+    with tempfile.TemporaryDirectory(prefix="exochain-real-release-readback-") as temporary:
+        tmp = Path(temporary).resolve()
+        source = tmp / "source"
+        raw = tmp / "raw"
+        canonical = tmp / "canonical"
+        source.mkdir(mode=0o700)
+        raw.mkdir(mode=0o700)
+        archive = tmp / "source.tar"
+        run([*git, "archive", "--format=tar", f"--output={archive}", "HEAD"])
+        run(["/usr/bin/env", "-i", "TAR_OPTIONS=", "/usr/bin/tar", "-xf", str(archive),
+             "-C", str(source)])
+        run([cargo, "cyclonedx", "--manifest-path", str(source / "Cargo.toml"),
+             "-f", "json", "--all", "--target", "all", "--spec-version", "1.5"],
+            cwd=source, env={**os.environ, "SOURCE_DATE_EPOCH": "0"})
+        metadata = tmp / "metadata.json"
+        metadata.write_text(run([cargo, "metadata", "--manifest-path", str(source / "Cargo.toml"),
+                                 "--format-version", "1", "--locked"]).stdout)
+        for path in sorted((source / "crates").rglob("*.cdx.json")):
+            if path.is_file():
+                require(not (raw / path.name).exists(), "cargo-cyclonedx produced duplicate flat SBOM names")
+                shutil.copyfile(path, raw / path.name)
+
+        validated = run([sys.executable, "-I", "-B", str(ROOT / "tools" / "verify_release_sbom.py"),
+                         "--input-dir", str(raw), "--cargo-metadata", str(metadata),
+                         "--cargo-lock", str(source / "Cargo.lock"),
+                         "--output-dir", str(canonical), "--version", version,
+                         "--forbid-prefix", str(tmp)])
+        root = tmp / "exochain-release-assets"
+        (root / "sbom").mkdir(parents=True)
+        files = sorted(canonical.iterdir())
+        require(len(files) == 33 and all(path.is_file() and path.stat().st_size > 0 for path in files),
+                "validator did not produce exactly 33 nonempty canonical files")
+        for path in files:
+            shutil.copyfile(path, root / "sbom" / path.name)
+        # Only the SBOM files are under test. The inventory also requires two
+        # target archives, represented here by offline placeholders.
+        for target in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
+            directory = root / "archives" / target
+            directory.mkdir(parents=True)
+            (directory / f"exochain-{version}-{target}.tar.gz").write_bytes(b"offline archive placeholder")
+
+        sboms = root / "sbom"
+        snapshot = {path.name: path.read_bytes() for path in sorted(sboms.iterdir())}
+        require(validated.stdout.strip() == reviewed_pin,
+                f"validator digest {validated.stdout.strip()} differs from the reviewed pin {reviewed_pin}")
+
+        def inventory():
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-"], input=program,
+                env={"RELEASE_VERSION": version, "RELEASE_ASSET_ROOT": str(root),
+                     "VERIFIED_SBOM_SHA256": reviewed_pin},
+                capture_output=True, text=True)
+            print(result.stdout + result.stderr, end="", flush=True)
+            return result
+
+        print(f"real SBOM attachment: {len(snapshot)} canonical files generated by tools/verify_release_sbom.py")
+        print(f"real SBOM attachment: reviewed pin from {PIN_PATH}: {reviewed_pin}")
+        accepted = inventory()
+        require(accepted.returncode == 0 and accepted.stderr == "" and accepted.stdout == (
+                    f"downloaded canonical SBOM digest: {reviewed_pin}\n"
+                    f"verified canonical SBOM digest:   {reviewed_pin}\n"
+                    "release SBOM readback:            PASS (exact match)\n"),
+                f"actual canonical SBOM files were not accepted against the reviewed pin (exit {accepted.returncode})")
+        print(f"real SBOM attachment: ACCEPTED {len(snapshot)} unchanged files; digest {reviewed_pin}")
+
+        name = f"exochain-{version}-exochain-core.cdx.json"
+        require(name in snapshot, f"canonical output {name} is missing")
+        document = json.loads(snapshot[name])
+        document["offlineTestChange"] = True
+        changed = json.dumps(document, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":")).encode("utf-8") + b"\n"
+        (sboms / name).write_bytes(changed)
+        current = {path.name: path.read_bytes() for path in sorted(sboms.iterdir())}
+        require(list(current) == list(snapshot), "changing one SBOM changed the file names")
+        require(changed and current[name] != snapshot[name] and
+                [key for key in current if current[key] != snapshot[key]] == [name],
+                "exactly one SBOM must change and remain nonempty")
+        print(f"real SBOM attachment: changed {name}; {len(current)} files with the same names; "
+              f"changed file remains nonempty")
+
+        rejected = inventory()
+        reason = ("downloaded canonical SBOM digest does not match the verified digest; "
+                  "release creation is stopped")
+        match = re.fullmatch(
+            r"downloaded canonical SBOM digest: ([0-9a-f]{64})\n"
+            + re.escape(f"verified canonical SBOM digest:   {reviewed_pin}\n"
+                        "release SBOM readback:            FAIL (downloaded files differ from the verified digest)\n"),
+            rejected.stdout)
+        require(rejected.returncode == 1 and rejected.stderr == reason + "\n" and
+                match is not None and match.group(1) != reviewed_pin,
+                f"changed SBOM {name} was not rejected specifically for a digest mismatch "
+                f"(exit {rejected.returncode})")
+        print(f"real SBOM attachment: REJECTED changed {name} (exit {rejected.returncode}); "
+              f"digest {match.group(1)} differs from reviewed pin {reviewed_pin}; reason: {reason}")
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--real-inventory"]:
+        check_real_attachment()
+    else:
+        unittest.main()
