@@ -163,9 +163,10 @@ This value is kept as historical evidence only. It is not the reference for this
 - Two byte-identical canonical outputs: [`tools/test_verify_release_sbom.sh`](https://github.com/exochain/exochain/blob/2fdf789919a5500bad5d37f928165c9f70a57d87/tools/test_verify_release_sbom.sh#L88-L116) validates the same raw corpus twice, requires both digests to equal the pinned digest, and requires the two output directories to be identical.
 - Canonical digest for cargo-cyclonedx 0.5.9:
   `dfd65e295833b380dd79193e54ab9c6bf167fa394d638ea490a7707d08cf7893`
-- The live release comparison, Gate 10 and this record use this one digest for version 0.4.0.
-  The live comparison and Gate 10 both read it from the `expected_digest` assignment in `tools/test_verify_release_sbom.sh`.
-  `tools/test_release_sbom_digest_gate.py` fails if the digest stated in this record differs from that assignment.
+- The live release comparison and Gate 10 both read the pinned digest from the `expected_digest` assignment in `tools/test_verify_release_sbom.sh`.
+  The digest in this section is preparation-baseline evidence. It is kept as recorded and is not the value the record test checks.
+  The authoritative candidate value is stated once, in the Candidate section below.
+  `tools/test_release_sbom_digest_gate.py` fails if that candidate value differs from the assignment, and fails if the digest in this section is rewritten.
   Independent review of this digest is pending.
 - The 33-file corpus includes `exochain-verify`. The corpus is the committed source. No `*.cdx.json` corpus is checked in.
 
@@ -173,7 +174,9 @@ This value is kept as historical evidence only. It is not the reference for this
 
 The release pull request does not change `Cargo.toml`, `Cargo.lock`, `crates/`,
 `tools/verify_release_sbom.py` or `tools/test_verify_release_sbom.sh`.
-The candidate therefore pins the same digest, `dfd65e295833b380dd79193e54ab9c6bf167fa394d638ea490a7707d08cf7893`.
+The candidate therefore pins the same digest as the preparation baseline.
+The authoritative candidate canonical digest for cargo-cyclonedx 0.5.9 is:
+`dfd65e295833b380dd79193e54ab9c6bf167fa394d638ea490a7707d08cf7893`
 Gate 10 evidence on the merge commit: pending.
 If any of those inputs changes before merge, the digest must be regenerated and reviewed.
 
@@ -197,6 +200,19 @@ to job `validate-sbom` ("Validate and canonicalize Release SBOM").
 A dry run skips `validate-sbom`, so it cannot supply this evidence. Gate 10 is candidate evidence, not the live check.
 The `recover-0.2.7*` operations do not run `validate-sbom`. They accept only version 0.2.7, which the version alignment check rejects on 0.4.0 source.
 Live comparison result: pending the release run.
+
+### Release attachment readback
+
+Job `github-release` ("Create GitHub Release") runs after every registry publisher.
+Before "Create release", its step "Validate exact GitHub release asset inventory"
+checks that the downloaded release assets have the expected names, are regular files and are not empty.
+That step now also recomputes the canonical digest from the 33 downloaded SBOM files,
+using the same definition as `tools/verify_release_sbom.py`, and requires it to equal
+`needs.validate-sbom.outputs.canonical_sbom_sha256`, the digest that `validate-sbom` verified against the pinned digest.
+A missing or malformed verified digest, or a downloaded SBOM file whose contents changed, fails the step, so the release is not created.
+The step prints both digests and the result in the run log.
+This readback protects only the SBOM files attached to the GitHub Release. Registry writes happen earlier and are gated by the blocking comparison above, not by this readback.
+`tools/test_release_sbom_digest_gate.py` executes this step offline.
 
 ## Deployment
 

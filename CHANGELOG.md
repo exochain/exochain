@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stops before any registry write if either is missing or malformed or they
   differ. `governance/releases/v0.4.0/RC.md` records the refreshed release
   gates and treats `2fdf7899` as the preparation baseline.
+- Before the GitHub Release is created, the release workflow recomputes the
+  canonical SBOM digest from the 33 downloaded SBOM files and stops release
+  creation unless it equals the digest verified earlier by the release SBOM
+  validation job. This readback protects the attached SBOM files only; registry
+  writes happen earlier.
 - Pull requests targeting `main` must update `README.md` and `CHANGELOG.md`.
   The `docs-gate` CI check enforces this. The `skip-docs-gate` label is a
   documented bypass for the rare case where those files should not change,

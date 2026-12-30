@@ -7,7 +7,11 @@ The step body is taken from .github/workflows/release.yml and run with the
 workflow's own shell against throwaway Git repositories. Structural checks
 prove that the step sits between canonicalization and upload, cannot be
 skipped, and gates every job that can write to a registry for
-operation=release.
+operation=release. The release record check binds the one authoritative
+candidate digest to the pin and keeps the preparation-baseline digest as
+recorded historical evidence. The final inventory program of github-release is
+executed offline to show that the downloaded canonical SBOM files must match
+the verified digest before the release is created.
 """
 
 import copy
@@ -345,23 +349,66 @@ class ComparisonTest(unittest.TestCase):
 
 
 RC_PATH = "governance/releases/v0.4.0/RC.md"
-# The release record states the digest on the line after this label.
-RC_LABEL = "- Canonical digest for cargo-cyclonedx 0.5.9:"
+# The preparation-baseline section records its digest on the line after this label.
+# That digest is historical evidence and is kept as recorded.
+RC_BASELINE_HEADING = "### Preparation baseline"
+RC_BASELINE_LABEL = "- Canonical digest for cargo-cyclonedx 0.5.9:"
+RC_BASELINE_DIGEST = "dfd65e295833b380dd79193e54ab9c6bf167fa394d638ea490a7707d08cf7893"
+# The candidate section states the one authoritative candidate digest on the
+# line after this label. The record test binds that value to the pin.
+RC_CANDIDATE_HEADING = "### Candidate"
+RC_CANDIDATE_LABEL = "The authoritative candidate canonical digest for cargo-cyclonedx 0.5.9 is:"
+DIGEST_TEXT = re.compile(r"[0-9a-f]{64}")
+
+
+def record_section(record, heading):
+    lines = record.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.strip() == heading]
+    require(len(starts) == 1, f"{RC_PATH} must contain exactly one {heading!r} section")
+    body = []
+    for line in lines[starts[0] + 1:]:
+        if line.startswith("#"):
+            break
+        body.append(line)
+    return body
+
+
+def labeled_digest(section, label, where, *, sole_digest):
+    labels = [i for i, line in enumerate(section) if line.strip() == label]
+    require(len(labels) == 1, f"{RC_PATH} {where} must state the digest once under {label!r}")
+    index = labels[0] + 1
+    stated = re.fullmatch(r"\s*`([0-9a-f]{64})`\s*", section[index] if index < len(section) else "")
+    require(stated is not None, f"{RC_PATH} {where} must state one well-formed digest after {label!r}")
+    found = [value for line in section for value in DIGEST_TEXT.findall(line)]
+    # The preparation baseline also records the lockfile content hash, so only
+    # the candidate section is required to contain no other digest.
+    require(not sole_digest or found == [stated.group(1)],
+            f"{RC_PATH} {where} must state its digest only once, under {label!r}; found {found!r}")
+    return stated.group(1)
 
 
 def check_record_digest(pin_source, record):
-    """Bind the digest stated in the release record to the pin Gate 10 enforces."""
+    """Bind the authoritative candidate digest in the release record to the pin Gate 10 enforces.
+
+    The preparation-baseline digest is historical evidence. It is checked against
+    the value recorded for the preparation baseline, not against the pin, so a
+    later candidate refresh cannot be hidden by rewriting that evidence, and the
+    evidence does not have to be rewritten to follow the candidate.
+    """
     pins = re.findall(r"(?m)^expected_digest=(\S*)$", pin_source)
     require(len(pins) == 1 and re.fullmatch(r"[0-9a-f]{64}", pins[0]),
             "pinned digest source must assign exactly one well-formed expected_digest")
-    lines = record.splitlines()
-    labels = [i for i, line in enumerate(lines) if line.strip() == RC_LABEL]
-    require(len(labels) == 1, f"{RC_PATH} must state the canonical digest once under {RC_LABEL!r}")
-    index = labels[0] + 1
-    stated = re.fullmatch(r"\s*`([0-9a-f]{64})`\s*", lines[index] if index < len(lines) else "")
-    require(stated is not None, f"{RC_PATH} must state one well-formed digest after {RC_LABEL!r}")
-    require(stated.group(1) == pins[0],
-            f"{RC_PATH} states {stated.group(1)}, which differs from the pinned digest {pins[0]}")
+    baseline = labeled_digest(record_section(record, RC_BASELINE_HEADING),
+                              RC_BASELINE_LABEL, "preparation baseline",
+                              sole_digest=False)
+    require(baseline == RC_BASELINE_DIGEST,
+            f"{RC_PATH} preparation-baseline digest {baseline} differs from the recorded "
+            f"historical value {RC_BASELINE_DIGEST}")
+    candidate = labeled_digest(record_section(record, RC_CANDIDATE_HEADING),
+                               RC_CANDIDATE_LABEL, "candidate",
+                               sole_digest=True)
+    require(candidate == pins[0],
+            f"{RC_PATH} candidate digest {candidate} differs from the pinned digest {pins[0]}")
     return pins[0]
 
 
@@ -370,29 +417,240 @@ class RecordDigestTest(unittest.TestCase):
         self.pin_source = (ROOT / PIN_PATH).read_text()
         self.record = (ROOT / RC_PATH).read_text()
 
+    def candidate_statement(self, digest):
+        return f"{RC_CANDIDATE_LABEL}\n`{digest}`"
+
+    def baseline_statement(self, digest):
+        return f"{RC_BASELINE_LABEL}\n  `{digest}`"
+
     def test_record_states_the_pinned_digest(self):
         digest = check_record_digest(self.pin_source, self.record)
         self.assertRegex(digest, r"^[0-9a-f]{64}$")
+        self.assertEqual(digest, RC_BASELINE_DIGEST)
+
+    def test_changed_candidate_value_alone_is_rejected(self):
+        digest = check_record_digest(self.pin_source, self.record)
+        other = ("0" if digest[0] != "0" else "1") + digest[1:]
+        stated = self.candidate_statement(digest)
+        self.assertEqual(self.record.count(stated), 1)
+        changed = self.record.replace(stated, self.candidate_statement(other))
+        self.assertNotEqual(changed, self.record)
+        # Only the candidate value changed; the historical evidence is byte-identical.
+        before = record_section(self.record, RC_BASELINE_HEADING)
+        after = record_section(changed, RC_BASELINE_HEADING)
+        self.assertEqual(before, after)
+        self.assertIn(self.baseline_statement(RC_BASELINE_DIGEST), "\n".join(after))
+        historical = self.record.split(RC_CANDIDATE_HEADING)[0]
+        self.assertTrue(changed.startswith(historical))
+        with self.assertRaises(AssertionError) as caught:
+            check_record_digest(self.pin_source, changed)
+        self.assertIn("candidate digest", str(caught.exception))
 
     def test_record_drift_is_rejected(self):
         digest = check_record_digest(self.pin_source, self.record)
         other = ("0" if digest[0] != "0" else "1") + digest[1:]
-        stated = f"{RC_LABEL}\n  `{digest}`"
-        self.assertEqual(self.record.count(stated), 1)
+        candidate = self.candidate_statement(digest)
+        baseline = self.baseline_statement(digest)
+        self.assertEqual(self.record.count(candidate), 1)
+        self.assertEqual(self.record.count(baseline), 1)
         changed_pin = self.pin_source.replace(f"expected_digest={digest}", f"expected_digest={other}")
         self.assertNotEqual(changed_pin, self.pin_source)
         cases = {
-            "record digest changed": (self.pin_source, self.record.replace(stated, f"{RC_LABEL}\n  `{other}`")),
-            "pin changed": (changed_pin, self.record),
-            "record digest malformed": (self.pin_source, self.record.replace(stated, f"{RC_LABEL}\n  `{digest[:-1]}`")),
-            "record digest missing": (self.pin_source, self.record.replace(stated, RC_LABEL)),
-            "record label missing": (self.pin_source, self.record.replace(RC_LABEL, "- Canonical digest:")),
-            "record label duplicated": (self.pin_source, self.record + f"\n{stated}\n"),
+            "candidate digest malformed": self.record.replace(candidate, self.candidate_statement(digest[:-1])),
+            "candidate digest missing": self.record.replace(candidate, RC_CANDIDATE_LABEL),
+            "candidate label missing": self.record.replace(RC_CANDIDATE_LABEL, "The candidate digest is:"),
+            "candidate label duplicated": self.record.replace(
+                candidate, candidate + f"\n{candidate}"),
+            "candidate section repeats a digest": self.record.replace(
+                candidate, candidate + f"\nEarlier candidate value: `{other}`"),
+            "candidate heading missing": self.record.replace(RC_CANDIDATE_HEADING, "### Release candidate"),
+            "baseline digest rewritten": self.record.replace(baseline, self.baseline_statement(other)),
+            "baseline digest missing": self.record.replace(baseline, RC_BASELINE_LABEL),
+            "baseline label missing": self.record.replace(RC_BASELINE_LABEL, "- Canonical digest:"),
+            "baseline heading missing": self.record.replace(RC_BASELINE_HEADING, "### Baseline"),
         }
-        for label, (pin_source, record) in cases.items():
+        for label, record in cases.items():
             with self.subTest(label):
                 with self.assertRaises(AssertionError):
-                    check_record_digest(pin_source, record)
+                    check_record_digest(pin_source=self.pin_source, record=record)
+        with self.subTest("pin changed"):
+            with self.assertRaises(AssertionError):
+                check_record_digest(changed_pin, self.record)
+
+
+INVENTORY = "Validate exact GitHub release asset inventory"
+CREATE = "Create release"
+REVERIFY = "Reverify source and tag immediately before release creation"
+INVENTORY_BINDINGS = {
+    "BASH_ENV": "/dev/null", "ENV": "/dev/null", "CDPATH": "",
+    "LD_PRELOAD": "", "LD_AUDIT": "", "LD_LIBRARY_PATH": "",
+    "GLIBC_TUNABLES": "", "GCONV_PATH": "", "LOCPATH": "",
+    "RELEASE_VERSION": "${{ needs.validate-release-inputs.outputs.version }}",
+    "RELEASE_ASSET_ROOT": "${{ runner.temp }}/exochain-release-assets",
+    "VERIFIED_SBOM_SHA256": "${{ needs.validate-sbom.outputs.canonical_sbom_sha256 }}",
+    "RELEASE_PYTHON": "${{ steps.setup-python.outputs.python-path }}",
+    "RELEASE_TRUSTED_PYTHON_ROOT": "${{ runner.tool_cache }}/Python/3.13.7/x64",
+}
+
+
+def release_step(workflow, name):
+    steps = workflow["jobs"]["github-release"]["steps"]
+    found = [i for i, step in enumerate(steps) if step.get("name") == name]
+    require(len(found) == 1, f"github-release must contain exactly one step {name!r}")
+    return found[0], steps[found[0]]
+
+
+def check_attachment_structure(workflow):
+    job = workflow["jobs"]["github-release"]
+    require(job.get("if") == LIVE_IF, "github-release condition changed")
+    require("continue-on-error" not in job, "github-release must not continue on error")
+    require("validate-sbom" in needs(job), "github-release must need validate-sbom")
+    index, step = release_step(workflow, INVENTORY)
+    create, creator = release_step(workflow, CREATE)
+    reverify, _ = release_step(workflow, REVERIFY)
+    require(index < reverify < create, "inventory readback must run before release creation")
+    require(create == len(job["steps"]) - 1, "release creation must be the last github-release step")
+    require("action-gh-release" in str(creator.get("uses")), "release creation action changed")
+    for position in range(index, create + 1):
+        later = job["steps"][position]
+        require("if" not in later and "continue-on-error" not in later,
+                "no step from the inventory readback to release creation may be conditional or continue on error")
+    require(set(step) == {"name", "env", "run"}, "inventory step has unexpected keys")
+    require(step["env"] == INVENTORY_BINDINGS, "inventory step bindings changed")
+    require("${{" not in step["run"], "inventory body must not interpolate expressions")
+    run = step["run"]
+    require('VERIFIED_SBOM_SHA256="$VERIFIED_SBOM_SHA256"' in run,
+            "inventory step must pass the verified digest to its isolated interpreter")
+    require("/usr/bin/env -i" in run, "inventory step must run its interpreter isolated")
+    require(run.count("<<'PY'") == 1, "inventory step must contain exactly one inline program")
+    download = [s for s in job["steps"] if s.get("name") == "Download exact versioned release SBOM set"]
+    require(len(download) == 1 and download[0]["with"]["name"] ==
+            "sbom-${{ needs.validate-release-inputs.outputs.version }}",
+            "github-release must download the canonical SBOM artifact")
+    require(job["steps"].index(download[0]) < index, "SBOM download must precede the inventory readback")
+
+
+def inventory_program(step):
+    body = step["run"].split("<<'PY'\n", 1)[1]
+    return body.rsplit("\nPY", 1)[0] + "\n"
+
+
+class AttachmentReadbackTest(unittest.TestCase):
+    VERSION = "0.4.0"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = load_workflow()
+        check_attachment_structure(cls.workflow)
+        cls.program = inventory_program(release_step(cls.workflow, INVENTORY)[1])
+        match = re.search(r"crate_names = \((.*?)\)", cls.program, re.S)
+        require(match is not None, "inventory program must list the crate names")
+        cls.crates = re.findall(r'"([a-z0-9-]+)"', match.group(1))
+        require(len(cls.crates) == 33 and len(set(cls.crates)) == 33, "inventory must name 33 crates")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="exochain-release-readback-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.root = self.tmp / "exochain-release-assets"
+        for target in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
+            directory = self.root / "archives" / target
+            directory.mkdir(parents=True)
+            (directory / f"exochain-{self.VERSION}-{target}.tar.gz").write_bytes(b"archive " + target.encode())
+        (self.root / "sbom").mkdir()
+        for number, crate in enumerate(self.crates):
+            (self.root / "sbom" / f"exochain-{self.VERSION}-{crate}.cdx.json").write_text(
+                json.dumps({"bomFormat": "CycloneDX", "fixture": number}) + "\n")
+        self.verified = self.canonical_digest()
+
+    def canonical_digest(self):
+        import hashlib
+        digest = hashlib.sha256()
+        names = sorted(f"exochain-{self.VERSION}-{crate}.cdx.json" for crate in self.crates)
+        for name in names:
+            payload = (self.root / "sbom" / name).read_bytes()
+            digest.update(name.encode("ascii") + b"\0")
+            digest.update(str(len(payload)).encode("ascii") + b"\0")
+            digest.update(hashlib.sha256(payload).digest())
+        return digest.hexdigest()
+
+    def run_step(self, verified):
+        env = {"RELEASE_VERSION": self.VERSION, "RELEASE_ASSET_ROOT": str(self.root)}
+        if verified is not None:
+            env["VERIFIED_SBOM_SHA256"] = verified
+        return subprocess.run(["python3", "-I", "-B", "-"], input=self.program, env=env,
+                              capture_output=True, text=True)
+
+    def test_unchanged_files_pass(self):
+        result = self.run_step(self.verified)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"downloaded canonical SBOM digest: {self.verified}", result.stdout)
+        self.assertIn(f"verified canonical SBOM digest:   {self.verified}", result.stdout)
+        self.assertIn("release SBOM readback:            PASS", result.stdout)
+
+    def test_changed_nonempty_file_under_same_name_stops_release(self):
+        target = self.root / "sbom" / f"exochain-{self.VERSION}-{self.crates[0]}.cdx.json"
+        target.write_text(json.dumps({"bomFormat": "CycloneDX", "fixture": "changed"}) + "\n")
+        self.assertGreater(target.stat().st_size, 0)
+        self.assertNotEqual(self.canonical_digest(), self.verified)
+        result = self.run_step(self.verified)
+        log = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, log)
+        self.assertIn("does not match the verified digest", log)
+        self.assertIn("release SBOM readback:            FAIL", result.stdout)
+        self.assertNotIn("PASS", log)
+
+    def test_missing_or_malformed_verified_digest_stops_release(self):
+        for verified in (None, "", self.verified.upper(), self.verified[:-1], self.verified + "0"):
+            with self.subTest(verified=verified):
+                result = self.run_step(verified)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("verified canonical SBOM digest is missing or malformed", result.stderr)
+
+    def test_existing_inventory_checks_still_fail_closed(self):
+        target = self.root / "sbom" / f"exochain-{self.VERSION}-{self.crates[0]}.cdx.json"
+        target.write_bytes(b"")
+        result = self.run_step(self.verified)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("release asset is empty", result.stderr)
+        target.unlink()
+        result = self.run_step(self.verified)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("release asset inventory mismatch", result.stderr)
+
+    def test_attachment_structure_regressions_are_rejected(self):
+        def inventory(w):
+            return release_step(w, INVENTORY)[1]
+
+        def drop_binding(w):
+            del inventory(w)["env"]["VERIFIED_SBOM_SHA256"]
+
+        def rebind(w):
+            inventory(w)["env"]["VERIFIED_SBOM_SHA256"] = "${{ needs.generate-sbom.outputs.raw_sbom_sha256 }}"
+
+        def skippable(w):
+            inventory(w)["continue-on-error"] = True
+
+        def conditional(w):
+            inventory(w)["if"] = "${{ success() }}"
+
+        def detached(w):
+            w["jobs"]["github-release"]["needs"].remove("validate-sbom")
+
+        def not_forwarded(w):
+            step = inventory(w)
+            step["run"] = step["run"].replace('VERIFIED_SBOM_SHA256="$VERIFIED_SBOM_SHA256" \\\n', "")
+
+        for label, mutate in {"binding dropped": drop_binding, "binding rebound": rebind,
+                              "continue on error": skippable, "conditional": conditional,
+                              "validate-sbom detached": detached,
+                              "digest not forwarded": not_forwarded}.items():
+            with self.subTest(label):
+                changed = copy.deepcopy(self.workflow)
+                mutate(changed)
+                with self.assertRaises(AssertionError):
+                    check_attachment_structure(changed)
+
 
 if __name__ == "__main__":
     unittest.main()

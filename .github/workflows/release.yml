@@ -5442,6 +5442,7 @@ jobs:
           LOCPATH: ""
           RELEASE_VERSION: ${{ needs.validate-release-inputs.outputs.version }}
           RELEASE_ASSET_ROOT: ${{ runner.temp }}/exochain-release-assets
+          VERIFIED_SBOM_SHA256: ${{ needs.validate-sbom.outputs.canonical_sbom_sha256 }}
           RELEASE_PYTHON: ${{ steps.setup-python.outputs.python-path }}
           RELEASE_TRUSTED_PYTHON_ROOT: ${{ runner.tool_cache }}/Python/3.13.7/x64
         run: |
@@ -5454,9 +5455,11 @@ jobs:
           /usr/bin/env -i \
             RELEASE_VERSION="$RELEASE_VERSION" \
             RELEASE_ASSET_ROOT="$RELEASE_ASSET_ROOT" \
+            VERIFIED_SBOM_SHA256="$VERIFIED_SBOM_SHA256" \
             "$python_path" -I -B - <<'PY'
           from __future__ import annotations
 
+          import hashlib
           import os
           import re
           import stat
@@ -5465,6 +5468,11 @@ jobs:
           version = os.environ.get("RELEASE_VERSION", "")
           if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is None:
               raise SystemExit("release asset inventory has an invalid version")
+          # The digest that validate-sbom verified against the pinned digest before
+          # its canonical upload. The downloaded SBOM files are read back against it.
+          verified = os.environ.get("VERIFIED_SBOM_SHA256", "")
+          if re.fullmatch(r"[0-9a-f]{64}", verified) is None:
+              raise SystemExit("verified canonical SBOM digest is missing or malformed")
           root = Path(os.environ["RELEASE_ASSET_ROOT"])
           crate_names = (
               "exochain-api", "exochain-authority", "exochain-avc", "exochain-catapult",
@@ -5499,6 +5507,33 @@ jobs:
                   f"release asset inventory mismatch; missing={sorted(expected - actual)!r}; "
                   f"extra={sorted(actual - expected)!r}"
               )
+
+          # Independent readback: recompute the canonical digest from the downloaded
+          # SBOM files with the definition used by tools/verify_release_sbom.py, over
+          # the sorted file names, and require equality with the verified digest.
+          payloads = {
+              f"exochain-{version}-{name}.cdx.json":
+                  (root / "sbom" / f"exochain-{version}-{name}.cdx.json").read_bytes()
+              for name in crate_names
+          }
+          if len(payloads) != 33:
+              raise SystemExit("release SBOM readback does not cover exactly 33 canonical files")
+          digest = hashlib.sha256()
+          for name in sorted(payloads):
+              payload = payloads[name]
+              digest.update(name.encode("ascii") + b"\0")
+              digest.update(str(len(payload)).encode("ascii") + b"\0")
+              digest.update(hashlib.sha256(payload).digest())
+          readback = digest.hexdigest()
+          print(f"downloaded canonical SBOM digest: {readback}")
+          print(f"verified canonical SBOM digest:   {verified}")
+          if readback != verified:
+              print("release SBOM readback:            FAIL (downloaded files differ from the verified digest)")
+              raise SystemExit(
+                  "downloaded canonical SBOM digest does not match the verified digest; "
+                  "release creation is stopped"
+              )
+          print("release SBOM readback:            PASS (exact match)")
           PY
 
       - name: Reverify source and tag immediately before release creation
