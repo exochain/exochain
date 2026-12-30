@@ -1,6 +1,7 @@
 # CrossChecked Anchor Authority Owner Runbook
 
-This runbook provisions, rotates, or retires one CrossChecked child authority in
+This runbook describes how one CrossChecked child authority is provisioned,
+rotated, or retired in
 the node-local durable `crosschecked_anchor_authorities` registry. It does not
 issue a receipt, establish consensus finality, or make an underlying
 CrossChecked conclusion true.
@@ -35,6 +36,139 @@ requires a separately specified and reviewed protocol change.
 This is the specialized CrossChecked commitment contract. EXOCHAIN 0.2.6 has no
 generic `TransparencyLog` or `/v1/anchor` API, shared fleet sequence namespace,
 batch-anchor endpoint, or measured fleet-throughput guarantee.
+
+## v0.4.0 boundary: lifecycle changes and new admissions are disabled
+
+In v0.4.0 the node does not claim independently verifiable first-effect
+enforcement, and everything that would rely on that claim is turned off:
+
+- `exochain crosschecked-anchor-authority provision`, `retire`, and `revoke`
+  are refused. The command exits with an error, prints
+  `CrossChecked anchor authority provision, retire and revoke are disabled in
+  v0.4.0`, changes no authority state, and writes no package. An exact rerun
+  of an earlier command is refused as well. The refusal comes first, at
+  dispatch: the command reads no command file, no key file and no
+  authorization file, and it neither opens nor creates anything in the data
+  directory. Missing or malformed inputs get the same refusal.
+- `POST /api/v1/anchors/crosschecked` admits no new record. A valid new
+  request gets `403` with `error_code`
+  `first_effect_enforcement_not_enabled`. Nothing is reserved, signed, or
+  stored for it.
+- The registry refuses `provision_authority`, `retire_authority`,
+  `revoke_authority`, and every new admission when it is called directly, so
+  no other entry point of the node reaches them.
+
+This holds when every route setting is present and every input is valid and
+correctly signed. No environment variable, configuration value, command
+option, Cargo feature, or build of the node enables these operations. The one
+registry constructor that permits writes is private to the node crate and
+exists only while that crate's own unit tests are compiled. A program that
+depends on the crate cannot name it.
+
+What stays available with the route configured:
+
+- authenticated readback, `GET /api/v1/anchors/crosschecked/:action_hash`;
+- exact replay: a `POST` of the byte-identical request of a committed record
+  returns `200` with the byte-identical stored response;
+- typed `409` conflicts for a request that reuses a committed idempotency key
+  (`idempotency_key_conflict`) or action hash (`action_hash_conflict`).
+
+None of these needs fresh time. Configured startup opens the existing
+registry read-only. It creates no directory and no registry, does not open or
+create the signing journal `signatures.sqlite3`, and does not read database
+time. Replay and conflict checks run in a read-only transaction. At start the
+node checks the registry's schema version and compares its stored policy with
+the configured pins; a registry that is missing, or whose stored policy
+differs, stops startup. Every stored record is authenticated again whenever it
+is read, and a record that fails this check is not served. At start the node
+logs a warning that new admissions and lifecycle changes are disabled.
+
+The registry keeps the schema it was written with
+(`crosschecked_anchor_store_v2_frost_governed`). The node never migrates it
+and never writes to it. A lifecycle event in it holds one application time,
+read from the host that wrote it. The node checks only that this time lies in
+the signed authorization window. It is not evidence of when an event took
+effect and must not be presented as such.
+
+The operations stay disabled, and the first-effect claim stays withheld, until
+independently verifiable first-effect enforcement exists and has been
+reviewed. The sections below describe the lifecycle procedures as they were
+designed. Do not read any of them as available in v0.4.0, and do not attempt
+to work around a refusal.
+
+### Upgrade and rollback: keeping older writers out
+
+Read-only serving is a property of this release's binary, not of the files.
+SQLite has no owner: the read-only connection and the disabled operations
+apply only to the connections this node opens, and because the node writes
+nothing, nothing in the files records that they were upgraded. Any other
+process that opens the same files can still write to them. Builds without
+this boundary, including commit `2fdf7899`, admit new records and run
+`provision`, `retire`, and `revoke`. A read-only process alone therefore
+cannot keep older writers out across versions; the procedure below has to
+fence them.
+
+This matters for writes an older node left unfinished. That node reserves a
+recorded time in `signatures.sqlite3`, signs the receipt and the response
+there, and only then commits the record to `records.sqlite3`. If it was
+stopped in between, the journal holds a reservation, and possibly one or both
+signatures, for a request that has no record. This release never finishes such
+a request and never opens the journal: an identical retry gets
+`403 first_effect_enforcement_not_enabled`, readback gets
+`404 anchor_not_found`, and no row of either file changes. An older node
+given the same files finishes it on the next identical retry and commits a
+new record.
+
+Enforced by this binary: it opens the registry read-only, never migrates it,
+refuses every admission and lifecycle change, never opens the signing
+journal, never uses an interrupted reservation or signature, does not create
+a registry, and refuses to start on a registry written under different pins.
+
+Enforced only by operations: that no other process, of any version, opens
+these files for writing, now or after a rollback.
+
+Upgrade:
+
+1. List every writer of the node data directory: each service, container,
+   replica, and host that runs a node on it, and every script or scheduled job
+   that runs `exochain crosschecked-anchor-authority`.
+2. Stop all of them and make sure they cannot start again: disable and mask the
+   service unit, scale the old deployment to zero and remove it from
+   orchestration, and remove the old binary or image from every place that can
+   start it against this directory. Confirm that no process has
+   `records.sqlite3`, `records.sqlite3-wal`, `records.sqlite3-shm`, or
+   `signatures.sqlite3` open, for example with `fuser`.
+3. While everything is stopped, back up those files, and any `-journal` file,
+   together as one set, and record their SHA-256 digests and the row count of
+   every table. Leave interrupted reservations and signatures in place.
+4. Install the new binary and start exactly one node on the directory, with
+   the same route settings the registry was written under: the bearer token,
+   expected audience, intermediate DID, key ID and public key, node key ID,
+   and the governance FROST public key and key epoch.
+5. Confirm the start log carries the warning that new admissions and
+   lifecycle changes are disabled. Check one `GET` and one byte-identical
+   `POST` replay against responses you hold, and compare the row counts and
+   table contents of both files with the backup. Compare tables, not file
+   digests: SQLite may check-point or remove `records.sqlite3-wal` and
+   `records.sqlite3-shm` files left by an older node. That changes no row.
+6. Keep the old binary and deployment unavailable for as long as the registry
+   is kept.
+
+Rollback:
+
+- Do not assume that an earlier build serves this registry without writing to
+  it. Commit `2fdf7899` does not: started on it, it reopens admissions and
+  lifecycle changes, and finishes interrupted requests when they are retried.
+- If the registry must stay read-only, do not roll back to an earlier build.
+  Keep the route off instead (stop the node, or start it without the route
+  settings, in which case it does not open these files) until this release or
+  a later one serves it again.
+- Roll back to an earlier build only as a decision to resume writing under
+  its rules, and fence it the same way in reverse: stop and disable every new
+  node, confirm that no process has the files open, check them against the
+  upgrade backup, and start exactly one old node.
+- Never run an old and a new node on the same files at once. A running new
+  node does not stop an old one from writing.
 
 ## Safety boundary
 

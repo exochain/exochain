@@ -3,8 +3,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-#[path = "support/crosschecked_anchor_governance.rs"]
-mod governance_support;
+use crate::crosschecked_anchor_governance_support as governance_support;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -168,7 +167,8 @@ impl Harness {
         let intermediate_key = KeyPair::from_secret_bytes([0x41; 32]).expect("intermediate key");
         let store_config = anchor_store_config();
         let node_identity = store_config.node_identity.clone();
-        let store = AnchorStore::open(&store_path, store_config.clone()).expect("anchor store");
+        let store = AnchorStore::open_mechanics_for_tests(&store_path, store_config.clone())
+            .expect("anchor store");
         let authority_key = KeyPair::from_secret_bytes([0x17; 32]).expect("authority key");
         let authority_did = "did:exo:crosschecked-workspace-a".to_owned();
         let authority_key_id = format!("{authority_did}#anchor-1");
@@ -877,7 +877,8 @@ fn signer_journal_commit_before_record_abort_restarts_into_one_exact_record() {
     drop(signer);
 
     let restarted_store =
-        AnchorStore::open(&harness.store_path, anchor_store_config()).expect("restart records DB");
+        AnchorStore::open_mechanics_for_tests(&harness.store_path, anchor_store_config())
+            .expect("restart records DB");
     let restarted_signer =
         SqliteDurableAnchorSigner::open(&signer_path, anchor_store_config().node_identity, sign_fn)
             .expect("restart signer journal");

@@ -50,6 +50,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** CrossChecked anchor authority `provision`, `retire`, and
+  `revoke`, and the admission of new CrossChecked anchor records, are disabled
+  in v0.4.0. The owner commands are refused at dispatch, before any command
+  file, key, or storage is accessed, and change nothing. The registry refuses
+  `provision_authority`, `retire_authority`, `revoke_authority`, and new
+  admissions when called directly. No environment variable, configuration
+  value, option, Cargo feature, or build enables them: the writable registry
+  constructor is private and exists only in the node crate's own unit tests.
+  Configured startup opens the existing registry read-only, creates nothing,
+  and does not open the signing journal or read database time. A valid new
+  `POST` gets 403 `first_effect_enforcement_not_enabled` before anything is
+  reserved or signed. Authenticated readback, byte-identical 200 replay of
+  committed records, and both typed 409 conflicts remain available and need no
+  fresh time. Stored history is checked against the configured pins, and
+  tampered records still fail closed. Independently verifiable first-effect
+  enforcement is not claimed. (#880)
+
 - Production MCP callers must supply exact-action authorization and a shared
   durable execution journal before dispatch (PR #891). Deploy the updated node
   before upgrading callers; unknown AVC request fields now fail closed.

@@ -1355,10 +1355,16 @@ mod tests {
             crosschecked_router_match < first_await_after_configuration,
             "CrossChecked router matching must precede the first await after configuration"
         );
+        let router_construction_end = crosschecked_router_match
+            + startup[crosschecked_router_match..]
+                .find("// Build the agent passport API router.")
+                .expect("CrossChecked router construction is followed by the passport router");
+        let router_construction = &startup[crosschecked_router_match..router_construction_end];
         assert!(
-            startup[crosschecked_router_match..=first_await_after_configuration]
-                .contains("postgres_crosschecked_anchor_clock("),
-            "the first CrossChecked router await must be the PostgreSQL anchor clock"
+            !router_construction.contains("postgres_crosschecked_anchor_clock(")
+                && !router_construction.contains("SqliteDurableAnchorSigner")
+                && !router_construction.contains(".await"),
+            "v0.4.0 CrossChecked startup must not read database time, open the signing journal, or await"
         );
         assert!(
             !startup[drop_position + "drop(admin_token);".len()..].contains("admin_token.as_str()"),

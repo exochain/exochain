@@ -23,6 +23,20 @@ First-party package versions move together.
 The original version alignment did not upgrade third-party dependencies; later security updates did.
 Version alignment and regenerated SDK distributions still have to pass in the release workflow.
 
+CrossChecked anchor authority `provision`, `retire`, and `revoke`, and the
+admission of new CrossChecked anchor records, are disabled in 0.4.0 by the
+disabled-write boundary for #880 included in this release pull request. The
+owner commands are refused at dispatch, before any command file, key, or
+storage is accessed, and the registry refuses the same operations when called
+directly. No configuration, Cargo feature, or build enables them. Configured
+startup opens the existing registry read-only and does not open the signing
+journal or read database time. No independently verifiable first-effect claim
+is made for these operations. Authenticated readback, byte-identical replay of
+committed records, and typed conflicts remain available. The broader
+first-effect transition work is not part of this release. `CHANGELOG.md` and
+`docs/guides/crosschecked-anchor-authority-owner-runbook.md` describe this
+boundary.
+
 ## Package publication
 
 The preparation baseline is `2fdf789919a5500bad5d37f928165c9f70a57d87`.

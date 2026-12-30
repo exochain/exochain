@@ -45,7 +45,9 @@ use exo_identity::{
     did_verification::validate_verification_method_document_binding,
 };
 use frost_ed25519 as frost;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -376,6 +378,14 @@ pub enum AnchorStoreError {
     Storage(String),
     #[error("authenticated readback failed: {0}")]
     ReadbackValidation(String),
+    /// The v0.4.0 boundary: this registry handle changes no authority state
+    /// and admits no new record. Committed records stay readable and replay.
+    #[error(
+        "independently verifiable first-effect enforcement is not enabled in v0.4.0: \
+         provision, retire, revoke and new admissions are refused; committed records \
+         remain readable and replayable"
+    )]
+    FirstEffectEnforcementWithheld,
 }
 
 /// SQLite-backed store. Each operation opens its own connection so callers
@@ -384,6 +394,22 @@ pub enum AnchorStoreError {
 pub struct AnchorStore {
     path: PathBuf,
     config: AnchorStoreConfig,
+    writes: Writes,
+}
+
+/// Whether a registry handle may change authority state or admit new records.
+///
+/// Every handle obtained outside this crate's own unit tests is `Disabled`.
+/// No environment variable, configuration value, command option or cargo
+/// feature selects anything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Writes {
+    Disabled,
+    /// Exercises the existing write mechanics in this crate's own unit tests.
+    /// The variant exists only under `cfg(test)`, so no library or binary
+    /// build contains it, whatever features are selected.
+    #[cfg(test)]
+    Mechanics,
 }
 
 #[derive(Clone, Debug)]
@@ -450,10 +476,22 @@ struct PersistedStoreConfig {
 }
 
 impl AnchorStore {
-    /// Open or create the store and bind it to immutable runtime policy.
+    /// Open existing authenticated history without initializing anything.
+    ///
+    /// The v0.4.0 boundary: the handle authenticates and returns committed
+    /// records and replays an exact committed request. It refuses `provision`,
+    /// `retire`, `revoke` and every new admission with
+    /// [`AnchorStoreError::FirstEffectEnforcementWithheld`].
+    ///
+    /// The registry file must already exist. It is opened read-only, its
+    /// schema version is checked, and its persisted policy is compared with
+    /// the trusted pins in `config`. Nothing is created, migrated or written.
+    ///
+    /// This is the only constructor a dependent crate can name, in any build
+    /// and with any feature selection.
     ///
     /// # Errors
-    /// Fails closed when the path, schema, or previously persisted runtime
+    /// Fails closed when the file, schema, or previously persisted runtime
     /// policy is unavailable or inconsistent.
     pub fn open(
         path: impl AsRef<Path>,
@@ -463,10 +501,67 @@ impl AnchorStore {
         let store = Self {
             path: path.as_ref().to_path_buf(),
             config,
+            writes: Writes::Disabled,
+        };
+        if !store.path.is_file() {
+            return Err(AnchorStoreError::Storage(
+                "authority registry does not exist; v0.4.0 does not create one".into(),
+            ));
+        }
+        let connection = store.connection()?;
+        let schema_version: Option<String> = connection
+            .query_row(
+                "SELECT schema_version FROM crosschecked_anchor_store_config WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        if schema_version.as_deref() != Some(STORE_SCHEMA_VERSION) {
+            return Err(AnchorStoreError::Storage(
+                "legacy, missing or incompatible authority registry".into(),
+            ));
+        }
+        validate_persisted_config(&connection, &store.config)?;
+        Ok(store)
+    }
+
+    /// Open or create the store with the existing write mechanics.
+    ///
+    /// Unit-test support only. It is private to this crate and compiled only
+    /// under `cfg(test)`.
+    #[cfg(test)]
+    pub(crate) fn open_mechanics_for_tests(
+        path: impl AsRef<Path>,
+        config: AnchorStoreConfig,
+    ) -> Result<Self, AnchorStoreError> {
+        validate_config(&config)?;
+        let store = Self {
+            path: path.as_ref().to_path_buf(),
+            config,
+            writes: Writes::Mechanics,
         };
         let connection = store.connection()?;
         initialize_schema(&connection, &store.config)?;
         Ok(store)
+    }
+
+    /// Whether this handle refuses every write.
+    #[must_use]
+    pub fn writes_disabled(&self) -> bool {
+        match self.writes {
+            Writes::Disabled => true,
+            #[cfg(test)]
+            Writes::Mechanics => false,
+        }
+    }
+
+    fn refuse_write(&self) -> Result<(), AnchorStoreError> {
+        if self.writes_disabled() {
+            Err(AnchorStoreError::FirstEffectEnforcementWithheld)
+        } else {
+            Ok(())
+        }
     }
 
     /// Validate and persist a signed DID/chain/scope authority snapshot.
@@ -482,6 +577,7 @@ impl AnchorStore {
         authorization: &AuthorityGovernanceAuthorizationV1,
         applied_at_ms: u64,
     ) -> Result<(), AnchorStoreError> {
+        self.refuse_write()?;
         let validated = validate_provisioning(&self.config, provisioning)?;
         let provisioning_cbor = provisioning.to_cbor_bytes()?;
         let package_hash = Hash256::digest(&provisioning_cbor);
@@ -646,6 +742,7 @@ impl AnchorStore {
         authorization: &AuthorityGovernanceAuthorizationV1,
         applied_at_ms: u64,
     ) -> Result<(), AnchorStoreError> {
+        self.refuse_write()?;
         let retirement_cbor = retirement.to_cbor_bytes()?;
         let package_hash = Hash256::digest(&retirement_cbor);
         let mut connection = self.connection()?;
@@ -736,6 +833,14 @@ impl AnchorStore {
         submission: SubmissionContext<'_>,
         signer: &dyn DurableAnchorSigner,
     ) -> Result<AnchorRecord, AnchorStoreError> {
+        if self.writes_disabled() {
+            return self.replay_or_refuse(
+                submission.method,
+                submission.path,
+                submission.content_type,
+                submission.body,
+            );
+        }
         let locator = decode_unverified_replay_locator(
             submission.body,
             submission.method,
@@ -924,6 +1029,56 @@ impl AnchorStore {
         })
     }
 
+    /// Replay an exact committed request, report a typed conflict, or refuse.
+    ///
+    /// Runs in a read-only transaction on a read-only connection. The node
+    /// clock is not read, and no reservation, signature or row is written.
+    /// A request that is neither an exact replay nor a conflict is refused
+    /// with [`AnchorStoreError::FirstEffectEnforcementWithheld`].
+    ///
+    /// # Errors
+    /// Fails closed for invalid protocol bytes, conflicts, storage errors, or
+    /// stored history that fails authentication.
+    pub fn replay_or_refuse(
+        &self,
+        method: &str,
+        path: &str,
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<AnchorRecord, AnchorStoreError> {
+        let locator =
+            decode_unverified_replay_locator(body, method, path, content_type).map_err(codec)?;
+        let mut connection = self.connection()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(storage)?;
+        if let Some(stored) = load_anchor_by_idempotency(
+            &transaction,
+            &locator.authority_did,
+            &locator.idempotency_key,
+        )? {
+            if stored.request_body != body {
+                return Err(AnchorStoreError::Conflict(
+                    AnchorConflictKind::IdempotencyKey,
+                ));
+            }
+            let readback = validate_stored_anchor(&transaction, &self.config, &stored)?;
+            return Ok(AnchorRecord {
+                disposition: AnchorRecordDisposition::Replayed,
+                request_hash: stored.request_hash,
+                action_hash: Hash256::from_bytes(stored.action_hash),
+                response: readback.response,
+                response_body: readback.response_body,
+            });
+        }
+        if load_anchor_by_action(&transaction, &locator.source_code, &locator.action_hash)?
+            .is_some()
+        {
+            return Err(AnchorStoreError::Conflict(AnchorConflictKind::ActionHash));
+        }
+        Err(AnchorStoreError::FirstEffectEnforcementWithheld)
+    }
+
     /// Read and cryptographically authenticate one stored action record.
     ///
     /// # Errors
@@ -942,13 +1097,28 @@ impl AnchorStore {
     }
 
     fn connection(&self) -> Result<Connection, AnchorStoreError> {
-        let connection = Connection::open(&self.path).map_err(storage)?;
+        let connection = if self.writes_disabled() {
+            // Read-only: SQLite creates no journal, WAL or shared-memory file
+            // for a read-only connection, and refuses every write.
+            Connection::open_with_flags(
+                &self.path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(storage)?
+        } else {
+            Connection::open(&self.path).map_err(storage)?
+        };
         connection
             .busy_timeout(Duration::from_secs(30))
             .map_err(storage)?;
         connection
             .execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;")
             .map_err(storage)?;
+        if self.writes_disabled() {
+            connection
+                .execute_batch("PRAGMA query_only = ON;")
+                .map_err(storage)?;
+        }
         Ok(connection)
     }
 }
@@ -1859,6 +2029,7 @@ fn validate_signature_journal(
     Ok(())
 }
 
+#[cfg(test)]
 fn initialize_schema(
     connection: &Connection,
     config: &AnchorStoreConfig,
@@ -2027,6 +2198,65 @@ fn initialize_schema(
             ],
         )
         .map_err(storage)?;
+    let persisted: PersistedStoreConfig = connection
+        .query_row(
+            "SELECT schema_version, expected_audience, intermediate_did,
+                    intermediate_key_id, intermediate_public_key, node_did,
+                    governance_frost_group_public_key, governance_frost_key_epoch,
+                    governance_threshold, governance_participant_count,
+                    node_key_id, node_public_key
+             FROM crosschecked_anchor_store_config WHERE singleton = 1",
+            [],
+            |row| {
+                Ok(PersistedStoreConfig {
+                    schema_version: row.get(0)?,
+                    expected_audience: row.get(1)?,
+                    intermediate_did: row.get(2)?,
+                    intermediate_key_id: row.get(3)?,
+                    intermediate_public_key: row.get(4)?,
+                    node_did: row.get(5)?,
+                    governance_frost_group_public_key: row.get(6)?,
+                    governance_frost_key_epoch: row.get(7)?,
+                    governance_threshold: row.get(8)?,
+                    governance_participant_count: row.get(9)?,
+                    node_key_id: row.get(10)?,
+                    node_public_key: row.get(11)?,
+                })
+            },
+        )
+        .map_err(storage)?;
+    if persisted.schema_version != STORE_SCHEMA_VERSION
+        || persisted.expected_audience != config.expected_audience
+        || persisted.intermediate_did != config.crosschecked_intermediate_did
+        || persisted.intermediate_key_id != config.crosschecked_intermediate_key_id
+        || persisted.intermediate_public_key
+            != config.crosschecked_intermediate_public_key.as_bytes()
+        || persisted.node_did != config.node_identity.did
+        || persisted.governance_frost_group_public_key != config.governance_frost_group_public_key
+        || persisted.governance_frost_key_epoch
+            != to_i64(
+                config.governance_frost_key_epoch,
+                "governance_frost_key_epoch",
+            )?
+        || persisted.governance_threshold != i64::from(CROSSCHECKED_GOVERNANCE_THRESHOLD)
+        || persisted.governance_participant_count != i64::from(CROSSCHECKED_GOVERNANCE_PARTICIPANTS)
+        || persisted.node_key_id != config.node_identity.key_id
+        || persisted.node_public_key != config.node_identity.public_key.as_bytes()
+    {
+        return Err(AnchorStoreError::Storage(
+            "persisted store policy differs from requested policy".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Compare the policy persisted in an existing registry with the trusted pins.
+///
+/// Read-only. Used when opening authenticated history.
+fn validate_persisted_config(
+    connection: &Connection,
+    config: &AnchorStoreConfig,
+) -> Result<(), AnchorStoreError> {
     let persisted: PersistedStoreConfig = connection
         .query_row(
             "SELECT schema_version, expected_audience, intermediate_did,

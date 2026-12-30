@@ -3,8 +3,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-#[path = "support/crosschecked_anchor_governance.rs"]
-mod governance_support;
+use crate::crosschecked_anchor_governance_support as governance_support;
 
 use std::{
     collections::BTreeMap,
@@ -188,7 +187,8 @@ impl Harness {
             node_identity: node_identity.clone(),
         };
         configure_governance(&mut config);
-        let store = AnchorStore::open(&path, config.clone()).expect("open store");
+        let store =
+            AnchorStore::open_mechanics_for_tests(&path, config.clone()).expect("open store");
         let authority_key = KeyPair::from_secret_bytes([0x17; 32]).expect("authority key");
         let authority_did = "did:exo:crosschecked-workspace-a".to_owned();
         let authority_key_id = format!("{authority_did}#anchor-1");
@@ -433,7 +433,7 @@ fn authority_provisioning_rejects_missing_permission_and_key_epoch_substitution(
             public_key: *node_key.public_key(),
         },
     };
-    let store = AnchorStore::open(&path, config.clone()).expect("store");
+    let store = AnchorStore::open_mechanics_for_tests(&path, config.clone()).expect("store");
     let authority = KeyPair::from_secret_bytes([0x17; 32]).expect("authority");
     let authority_did = "did:exo:workspace-denied";
     let key_id = format!("{authority_did}#anchor-1");
@@ -523,7 +523,7 @@ fn authority_provisioning_rejects_substituted_intermediate_key_for_pinned_did() 
             public_key: *node_key.public_key(),
         },
     };
-    let store = AnchorStore::open(&path, config.clone()).expect("store");
+    let store = AnchorStore::open_mechanics_for_tests(&path, config.clone()).expect("store");
     let authority = KeyPair::from_secret_bytes([0x17; 32]).expect("authority");
     let authority_did = "did:exo:attacker-workspace";
     let candidate = provisioning(
@@ -937,7 +937,8 @@ fn governance_authorization_restarts_replay_exactly_and_conflicts_fail_closed() 
         retirement.retired_at_ms
     );
 
-    let restarted = AnchorStore::open(&harness.path, harness.config.clone()).expect("restart");
+    let restarted = AnchorStore::open_mechanics_for_tests(&harness.path, harness.config.clone())
+        .expect("restart");
     restarted
         .retire_authority(
             &retirement,
@@ -1112,7 +1113,7 @@ fn first_provision_transaction_rolls_back_authority_when_authorization_insert_ab
             public_key: *node_key.public_key(),
         },
     };
-    let store = AnchorStore::open(&path, config.clone()).expect("store");
+    let store = AnchorStore::open_mechanics_for_tests(&path, config.clone()).expect("store");
     let authority = KeyPair::from_secret_bytes([0x17; 32]).expect("authority key");
     let candidate = provisioning(
         &intermediate,
@@ -1390,7 +1391,7 @@ fn persisted_frost_group_key_and_epoch_cannot_be_substituted_on_restart() {
     let mut wrong_epoch = harness.config.clone();
     wrong_epoch.governance_frost_key_epoch += 1;
     assert!(matches!(
-        AnchorStore::open(&harness.path, wrong_epoch),
+        AnchorStore::open_mechanics_for_tests(&harness.path, wrong_epoch),
         Err(AnchorStoreError::Storage(_))
     ));
 
@@ -1398,7 +1399,7 @@ fn persisted_frost_group_key_and_epoch_cannot_be_substituted_on_restart() {
     wrong_group.governance_frost_group_public_key =
         governance_group_public_key_for_seed(0x0BAD_5EED);
     assert!(matches!(
-        AnchorStore::open(&harness.path, wrong_group),
+        AnchorStore::open_mechanics_for_tests(&harness.path, wrong_group),
         Err(AnchorStoreError::Storage(_))
     ));
     assert_eq!(
@@ -1423,7 +1424,8 @@ fn lost_response_restart_expiry_and_key_retirement_replay_exact_committed_bytes(
         .expect("commit before simulated delivery crash");
     let calls_after_commit = harness.signer.unique_calls();
 
-    let restarted = AnchorStore::open(&harness.path, harness.config.clone()).expect("restart");
+    let restarted = AnchorStore::open_mechanics_for_tests(&harness.path, harness.config.clone())
+        .expect("restart");
     let mut retirement = AuthorityRetirementV1 {
         protocol_version: 1,
         authority_did: did(&harness.authority_did),
