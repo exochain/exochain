@@ -387,13 +387,23 @@ steps, only `ci.yml` changed, in two of the gates the
 - **Gate 9** gained one step, "Docs gate regression tests"
   (`tools/test_docs_gate.sh`). None of its steps was removed. In the
   [Gate 9 job at `5b643fd8`](https://github.com/exochain/exochain/actions/runs/52637576479/job/162891020492)
-  it is step 18 of 76. In the
-  [Gate 9 job at `61f8ed82`](https://github.com/exochain/exochain/actions/runs/49651248292),
-  75 steps, the steps numbered 24 and 51 there are "Hosted GitHub
-  credential transport contract" and "Repo truth and public claims"; they
-  are now 25 and 52, and steps 4 and 5 keep their numbers. The direction's
-  steps 4, 5, 24 and 51 come from the F-40 runs, so they should be matched
-  by name, not by number.
+  it is step 18 of 76. The direction's steps 4, 5, 24 and 51 are
+  positions in the
+  [inventory of 62 unreached checks](https://github.com/exochain/exochain/issues/904#issuecomment-7390536147),
+  not job step numbers. They are matched below by check name; the job step
+  numbers are from the F-40 removal run, its control and the
+  [push run at `5b643fd8`](https://github.com/exochain/exochain/actions/runs/52637576479/job/162891020492)
+  (job steps 14, 15, 35 and 62 also passed in the
+  [pull request run](https://github.com/exochain/exochain/actions/runs/52637582059/job/162891037799)).
+  Those runs tested full trees, so they leave the missing-root behaviour
+  the direction asks about unproven.
+
+  | Inventory check | Job step: [F-40 removal](https://github.com/exochain/exochain/actions/runs/46588530335/job/142440285249) (skipped) | [Control](https://github.com/exochain/exochain/actions/runs/46589383218/job/142443150200) (passed) | `5b643fd8` push (passed) |
+  | --- | --- | --- | --- |
+  | 4, "No GAP stubs remaining in code (A-102)" | 14 | 14 | 14 |
+  | 5, "GitHub Actions pinned to immutable SHAs" | 15 | 15 | 15 |
+  | 24, "Crates.io release packaging boundary" | 34 | 34 | 35 |
+  | 51, "No orphan Rust modules" | 61 | 61 | 62 |
 
 The final aggregate gate now also runs when a gate before it fails, and
 passes only when every gate it waits on succeeded. It does not change the
@@ -423,7 +433,7 @@ numbers in parts 1 to 6 are for `e6ecf438`.
 | F-8, F-49 | #939 adds a second set of CGR proof fixtures, with a record of how they were generated (`cgr_receipt_fixtures_v3_1.json`); #941 regenerated that set and its record for the rebuilt guest. #939 keeps the two original files as rejection fixtures; those still have no generation record. Tests in `exo-proofs` and `exo-node` still read the folder |
 | F-9 | Control flow reformatted; the bound identifiers are unchanged |
 | F-31 | The advisories seen then were handled in [#914](https://github.com/exochain/exochain/pull/914), and the [run at `195e5a60`](https://github.com/exochain/exochain/actions/runs/45750851054) passed. #939 handled the advisories that followed, one of them (RUSTSEC-2026-0620) by a time-limited exception with a [written disposition](https://github.com/exochain/exochain/blob/1cd1af2012221bf156a74ab0480795c89a415c46/docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md). Gates 6 and 7 failed again at `1cd1af20` on RUSTSEC-2026-0664, which #941 fixed. Both pass in the [run at `61f8ed82`](https://github.com/exochain/exochain/actions/runs/49651248292); that run as a whole did not, because one Gate 16 leg was cancelled and the aggregate gate was skipped. Both also pass at `2fdf7899` and at `5b643fd8`, and those runs passed as a whole |
-| F-35 | At `e6ecf438` F-35 lists at least four `ci.yml` steps that run the two tests reading product files. One of them is Gate 2, a single job running `cargo test --workspace` and `--release` (lines 80 and 82). At `2fdf7899` those two commands run in two jobs, `test-debug` (line 80) and `test-release` (line 92). The job still named "Gate 2 — Test" (lines 94 to 106) runs no tests: it passes only when both of them pass. The other three steps run the same commands, now at lines 251 (Gate 3), 725 (DB integration) and 1123 (Gate 23), so the four counted steps now sit in five jobs. All are still configured, but the Gate 23 step runs only when the path filter reports a change under `crates/`. In the [push run at `2fdf7899`](https://github.com/exochain/exochain/actions/runs/50138417886) all of them ran: `test-debug` step 5, `test-release` step 5, Gate 3 step 8, the DB job's step 12 and, in the [`unaudited-gateway-graphql-api` job](https://github.com/exochain/exochain/actions/runs/50138417886/job/154604115642), Gate 23 step 7. At `5b643fd8`, which changes no file under `crates/`, the first four ran and the Gate 23 step was skipped, in the [push run](https://github.com/exochain/exochain/actions/runs/52637576479/job/162891020543) and in the [pull request run](https://github.com/exochain/exochain/actions/runs/52637582059/job/162891038187). Under the direction a skipped step counts as uncovered, so the Gate 23 case is covered only where that step ran on both the control and the removal candidate. A Gate 2 disposition has to cover both test jobs and the aggregate |
+| F-35 | At `e6ecf438` F-35 lists at least four `ci.yml` steps that run the two tests reading product files. One of them is Gate 2, a single job running `cargo test --workspace` and `--release` (lines 80 and 82). At `2fdf7899` those two commands run in two jobs, `test-debug` (line 80) and `test-release` (line 92). The job still named "Gate 2 — Test" (lines 94 to 106) runs no tests: it passes only when both of them pass. The other three steps run the same commands, now at lines 251 (Gate 3), 725 (DB integration) and 1123 (Gate 23), so the four counted steps now sit in five jobs. All are still configured, but the Gate 23 step runs only when the path filter reports a change under `crates/` or to the root `Cargo.toml` or `Cargo.lock`. In the [push run at `2fdf7899`](https://github.com/exochain/exochain/actions/runs/50138417886) all of them ran: `test-debug` step 5, `test-release` step 5, Gate 3 step 8, the DB job's step 12 and, in the [`unaudited-gateway-graphql-api` job](https://github.com/exochain/exochain/actions/runs/50138417886/job/154604115642), Gate 23 step 7. At `5b643fd8`, which changes none of those files, the first four ran and the Gate 23 step was skipped, in the [push run](https://github.com/exochain/exochain/actions/runs/52637576479/job/162891020543) and in the [pull request run](https://github.com/exochain/exochain/actions/runs/52637582059/job/162891038187). Under the direction a skipped step counts as uncovered, so the Gate 23 case is covered only where that step ran on both the control and the removal candidate. A Gate 2 disposition has to cover both test jobs and the aggregate |
 | F-38 | Both node and root images moved to Rust 1.98.1, the declared minimum moved from 1.85 to 1.94.0, and Gate 24 now tests it. `release.yml` was not re-read |
 
 **This check has to be repeated.** The direction asks for applicability
