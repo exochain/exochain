@@ -36,7 +36,7 @@ path = "src/lib.rs"
 exo-proofs = { package = "exochain-proofs", path = "../exo-proofs", version = "=0.4.0", default-features = false }
 
 [build-dependencies]
-risc0-build = "=3.0.7"
+risc0-build = "=3.0.8"
 
 [package.metadata.cargo-machete]
 # exo-proofs is used only by the build.rs-generated methods.rs (the reviewed

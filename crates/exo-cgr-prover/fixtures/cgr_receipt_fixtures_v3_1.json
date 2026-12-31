@@ -1,32 +1,32 @@
 {
   "envelope": {
-    "binding_digest": "18803e9218f2bb4031ab24a66206e57782171a4163214a364ba04ffa15da62f3",
-    "binding_payload_sha256": "4bb758ccaafbf615600f8bc614ef0b543a84a586c9bdfe76d9a4ebc6b088ab1a",
+    "binding_digest": "0015858de5e74b9d7ffc8ca70aa9d4d4724b1878beb5a405d0e1d619ee2a6e79",
+    "binding_payload_sha256": "06165394ccff6b53a1d72cf08a679ed797bb460f8fdf636a72e9c124fbea31e9",
     "file": "cgr_identity_v3_1_envelope.cbor",
-    "sha256": "6dc286dc2bbb73f7431e066c98882a932135cc85c0b119afdb166c60e6504469"
+    "sha256": "c1f94e73bbeb8d833a175ad7e9b9defe96ca13c039dd34766c6b571278e0977e"
   },
   "expected_journal": "canonical CBOR of ProofEnvelope::binding_payload(); BLAKE3(journal) == binding_digest",
   "groth16": {
-    "prover_image": "risczero/risc0-groth16-prover:v2026-10-20.1",
-    "prover_image_id": "sha256:e8c2068fb34bbc41447255aa980a89cbb7d6e5a80c0d66041264431f2a955e47",
-    "prover_image_repo_digests": "[\"risczero/risc0-groth16-prover@sha256:e8c2068fb34bbc41447255aa980a89cbb7d6e5a80c0d66041264431f2a955e47\"]",
-    "setup_id": "v2026-10-20.1",
+    "prover_image": "risczero/risc0-groth16-prover:v2026-12-01.1",
+    "prover_image_id": "sha256:400f9671d1d89daeb1f6e9c4f5694cb7ac4b89e8d0e13945375dca0083815ac7",
+    "prover_image_repo_digests": "[\"risczero/risc0-groth16-prover@sha256:400f9671d1d89daeb1f6e9c4f5694cb7ac4b89e8d0e13945375dca0083815ac7\"]",
+    "setup_id": "v2026-12-01.1",
     "shrink_wrap": "docker (no CUDA on the proving host)"
   },
   "guest": {
-    "elf_bytes": 474056,
-    "elf_sha256": "7116decfe11f9ae556294991a8ae006c1f62ae712e074c00e82718ac7a062c53",
-    "image_id": "99e5ac563b5dcb7ff1d8f473e1956c92a12b57ae794a925c665e86b24567c8ed",
+    "elf_bytes": 476252,
+    "elf_sha256": "95fac2d1c989a6ef7560bcf8686fb4438253059441db93f84c543d86e4430710",
+    "image_id": "bdd405363677ebfe7169488762822c8034037a8badfe929280c054fe4abe9969",
     "image_id_file": "cgr_guest_image_id.hex",
     "image_id_words": [
-      1454171545,
-      2144034107,
-      1945426161,
-      2456589793,
-      2924948385,
-      1553091193,
-      2995150438,
-      3989333829
+      906351805,
+      4276844342,
+      2269669745,
+      2150400610,
+      2340029236,
+      2459106989,
+      4266967168,
+      1771683402
     ]
   },
   "legacy_rejection_fixtures": [
@@ -42,44 +42,44 @@
   "lockfiles": [
     {
       "path": "Cargo.lock",
-      "sha256": "62e45c0346e8be232b0c30744f26167d2990105540304d36ec4f6f1c8b338ce3"
+      "sha256": "0be39583febb74a861d862a760b200a22009c9ff42a6c13200152c60d1d83b20"
     },
     {
       "path": "crates/exo-cgr-methods/guest/Cargo.lock",
-      "sha256": "31ce408bd40da902c2dcf46400a68c3064bb4200ab893a7a9c23de08a22825cb"
+      "sha256": "41ba7ca7d00f3d5767fffc2189b7031830b98da8185e2d5d663988c53564bbab"
     },
     {
       "path": "crates/exo-cgr-prover/Cargo.lock",
-      "sha256": "76cefaf416ac265124d5eb2ff0c4e0cd1d84d20aa6b64c3485b01cd1fdb3b034"
+      "sha256": "72305f4936a395fea3748af55621bb1e7a9264b97fcda3884e057f85eeb90b3e"
     }
   ],
   "note": "Fresh proof bytes vary between runs; the guest image id, statement, envelope and verified outcome must not.",
   "receipts": [
     {
-      "bytes": 317218,
+      "bytes": 317208,
       "file": "cgr_identity_v3_1_composite_receipt.cbor",
       "format": "composite",
       "journal_is_binding_payload": true,
       "prover": "ipc",
       "receipt_variant": "Composite",
-      "sha256": "d003e310b476b60cb6d53c38ce72142771c39151cfb563d0fd836f0e7ee1ecf7"
+      "sha256": "9f3af3a428f1cf980cce15522baa230692370c79f0f4969b38e0637732f7f3c5"
     },
     {
-      "bytes": 3291,
+      "bytes": 3285,
       "file": "cgr_identity_v3_1_groth16_receipt.cbor",
       "format": "groth16",
       "journal_is_binding_payload": true,
       "prover": "ipc",
       "receipt_variant": "Groth16",
-      "sha256": "2bcd12c9a3a613e8518db99835e605108804441c70fe6343e65f732b607cc64b"
+      "sha256": "cd9054e9a6018d872933191e2f00df5244c7142369d61b492515a8cc763e59ae"
     }
   ],
   "schema": "exochain.cgr_receipt_fixtures.v1",
   "source": {
-    "commit": "9fda166111e8d0faaba7c05738143b6c9a540116",
+    "commit": "4f044c272f4fda4e876c9de64d61b2581dca9e9e",
     "modified_tracked_paths_outside_fixtures": [],
     "note": "tree is `git rev-parse HEAD^{tree}` of the generating checkout and identifies the source exactly, independent of commit signing; commit is informational. The generator refuses tracked modifications outside crates/exo-cgr-prover/fixtures/.",
-    "tree": "69c0edcbde3d8eab9a47ddecb6e911454d4e513f"
+    "tree": "fd97951b17e403691b60e0cde28054870cbc17ab"
   },
   "statement": {
     "combinator": "Identity",
@@ -93,31 +93,31 @@
     "trace_spec": "exo.cgr.reduction_trace.v1"
   },
   "tools": {
-    "cargo_risczero": "cargo-risczero 3.1.0",
-    "docker": "29.3.0",
+    "cargo_risczero": "cargo-risczero 3.2.0",
+    "docker": "29.10.2",
     "host_rustc": "rustc 1.98.1 (48a229cea 2026-09-01)\nbinary: rustc\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\ncommit-date: 2026-09-01\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.1\nLLVM version: 22.1.8",
-    "r0vm": "risc0-r0vm 3.1.0",
-    "risc0_zkvm_crate": "3.1.0",
+    "r0vm": "risc0-r0vm 3.2.0",
+    "risc0_zkvm_crate": "3.2.0",
     "rzup": "rzup 0.6.0",
-    "rzup_components": "Installed components:\n--------------------\n\ncargo-risczero\n* 3.1.0\n\ncpp\n* 2024.1.5\n\nr0vm\n* 3.1.0\n\nrust\n* 1.97.0\n\nrzup home: /home/john/.risc0"
+    "rzup_components": "Installed components:\n--------------------\n\ncargo-risczero\n* 3.2.0\n\ncpp\n* 2024.1.5\n\nr0vm\n* 3.2.0\n\nrust\n* 1.97.0\n\nrzup home: /var/tmp/johnny5-risc0-regen/risc0-home"
   },
   "verifier": {
-    "composite_receipt_verifier_parameters": "845fdbd075885618df947dbd97d955440b1eb3b06cdd7146f1b87deed50a2023",
-    "composite_verifier_parameters_digest": "845fdbd075885618df947dbd97d955440b1eb3b06cdd7146f1b87deed50a2023",
-    "groth16_bn254_control_id": "de81d091ba14062acb5023b3b36deee95624e3fd47475cb7ff64aed5f9eac20a",
-    "groth16_control_root": "e6feef13db7aed4a731c7b0852de1f5c89b137726073f625d05333184d3a551d",
-    "groth16_receipt_verifier_parameters": "e71e6620a834f4d8dc1998476b865a9a6437a14474f9442cf8664f9ec22a5eee",
-    "groth16_verifier_parameters_digest": "e71e6620a834f4d8dc1998476b865a9a6437a14474f9442cf8664f9ec22a5eee",
-    "groth16_verifying_key_digest": "18301ef2b357cbc41fbfb3ca5ba6bf0dc0711255eab37666f6b3672d44bf553a",
+    "composite_receipt_verifier_parameters": "685145e3adb610c8b7d542aba98886ad9af18ef36e6b240fbe4420f206af9ecc",
+    "composite_verifier_parameters_digest": "685145e3adb610c8b7d542aba98886ad9af18ef36e6b240fbe4420f206af9ecc",
+    "groth16_bn254_control_id": "1b90cf3d85c89ffd1c5f66fa9749337ac1993615888ba7f92b0cb59a01369706",
+    "groth16_control_root": "361e9e5b78c94f38bce5bb51b4c8c0464ade2e6b1a57500bb857a33443d0d775",
+    "groth16_receipt_verifier_parameters": "2f34b762b3b9a25873f167d89564d1ca82713587e94cb63d6b6da047a903e605",
+    "groth16_verifier_parameters_digest": "2f34b762b3b9a25873f167d89564d1ca82713587e94cb63d6b6da047a903e605",
+    "groth16_verifying_key_digest": "11c855c06d28f81bac2bda31c347fe8e64d1049ca608630fcfd87f608160570c",
     "locked_risc0_versions": {
       "risc0-binfmt": "3.0.6",
-      "risc0-circuit-keccak": "4.1.0",
-      "risc0-circuit-recursion": "4.1.0",
-      "risc0-circuit-rv32im": "4.1.0",
-      "risc0-groth16": "3.0.6",
+      "risc0-circuit-keccak": "4.2.0",
+      "risc0-circuit-recursion": "4.2.0",
+      "risc0-circuit-rv32im": "4.2.0",
+      "risc0-groth16": "3.0.7",
       "risc0-zkp": "3.0.6",
-      "risc0-zkvm": "3.1.0"
+      "risc0-zkvm": "3.2.0"
     },
-    "note": "Verification key record of the locked risc0-zkvm 3.1.0 verifier. Each committed receipt's verifier_parameters was asserted equal to the matching digest before writing."
+    "note": "Verification key record of the locked risc0-zkvm 3.2.0 verifier. Each committed receipt's verifier_parameters was asserted equal to the matching digest before writing."
   }
 }

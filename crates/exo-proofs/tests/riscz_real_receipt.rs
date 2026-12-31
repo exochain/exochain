@@ -151,16 +151,16 @@ fn manifest_digests_match_the_committed_fixtures() {
         let file = entry["file"].as_str().unwrap();
         assert_eq!(entry["sha256"], sha(file), "legacy fixture {file} changed");
     }
-    assert_eq!(manifest["groth16"]["setup_id"], "v2026-10-20.1");
-    assert_eq!(manifest["tools"]["risc0_zkvm_crate"], "3.1.0");
+    assert_eq!(manifest["groth16"]["setup_id"], "v2026-12-01.1");
+    assert_eq!(manifest["tools"]["risc0_zkvm_crate"], "3.2.0");
 }
 
-/// Reviewed verification key record of the locked risc0-zkvm 3.1.0
-/// verifier (Groth16 setup v2026-10-20.1).
+/// Reviewed verification key record of the locked risc0-zkvm 3.2.0
+/// verifier (Groth16 setup v2026-12-01.1).
 const REVIEWED_GROTH16_VERIFYING_KEY_DIGEST: &str =
-    "18301ef2b357cbc41fbfb3ca5ba6bf0dc0711255eab37666f6b3672d44bf553a";
+    "11c855c06d28f81bac2bda31c347fe8e64d1049ca608630fcfd87f608160570c";
 const REVIEWED_GROTH16_VERIFIER_PARAMETERS_DIGEST: &str =
-    "e71e6620a834f4d8dc1998476b865a9a6437a14474f9442cf8664f9ec22a5eee";
+    "2f34b762b3b9a25873f167d89564d1ca82713587e94cb63d6b6da047a903e605";
 
 fn digest_hex(digest: &Digest) -> String {
     hex(digest.as_bytes())
@@ -275,8 +275,8 @@ fn manifest_verification_key_record_matches_the_locked_verifier() {
         source["modified_tracked_paths_outside_fixtures"],
         serde_json::json!([])
     );
-    assert_eq!(manifest["tools"]["r0vm"], "risc0-r0vm 3.1.0");
-    assert_eq!(manifest["tools"]["cargo_risczero"], "cargo-risczero 3.1.0");
+    assert_eq!(manifest["tools"]["r0vm"], "risc0-r0vm 3.2.0");
+    assert_eq!(manifest["tools"]["cargo_risczero"], "cargo-risczero 3.2.0");
 }
 
 fn assert_verifies(receipt_file: &str, variant: fn(&InnerReceipt) -> bool) {

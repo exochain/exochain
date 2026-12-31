@@ -190,12 +190,13 @@ This value is kept as historical evidence only. It is not the reference for this
 The release pull request changes `crates/exo-node/` under `crates/`.
 [Commit `29e8ef90`](https://github.com/exochain/exochain/commit/29e8ef90dcdeabdd20a1f0d53600d9ae0e060f0a) disables CrossChecked anchor writes for 0.4.0 (#880).
 The follow-up change in this release pull request formats node tests, moves the admin CLI tests into their parent module, and clarifies a comment.
-The release pull request does not change `Cargo.toml`, `Cargo.lock`,
-`tools/verify_release_sbom.py` or `tools/test_verify_release_sbom.sh`.
-The SBOM was regenerated locally after these node changes, using `tools/test_verify_release_sbom.sh` on an isolated snapshot containing those changes.
-The regenerated canonical digest equals the pinned digest of the preparation baseline, so the candidate retains that digest.
+The release pull request also carries the RISC Zero 3.2.0 advisory upgrade, which changes the `Cargo.toml` manifests of five crates, the workspace `Cargo.lock`, the CGR guest lock and the CGR prover lock, and refreshes the pinned digest in `tools/test_verify_release_sbom.sh`.
+It does not change `tools/verify_release_sbom.py`.
+The CGR guest was rebuilt with the upgraded stack, which changed the reviewed guest image id, and the Composite and Groth16 CGR receipt fixtures, the CGR envelope and the fixture manifest were regenerated together with it.
+The SBOM was regenerated locally after the dependency upgrade, using `tools/test_verify_release_sbom.sh` on an isolated snapshot containing those changes, twice with byte-identical results.
+The regenerated canonical digest differs from the preparation baseline and equals the refreshed pinned digest.
 The authoritative candidate canonical digest for cargo-cyclonedx 0.5.9 is:
-`dfd65e295833b380dd79193e54ab9c6bf167fa394d638ea490a7707d08cf7893`
+`dd3f5c20aba8657da848c2d55d4aa615051fe8ebbe51025807bbbaf5ebeaf36a`
 
 Hosted Gate 10 evidence on the earlier head `29e8ef90`:
 

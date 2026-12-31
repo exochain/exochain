@@ -160,7 +160,7 @@ tempfile = "3"
 # Test-only: decode committed CGR receipts and build a development-mode
 # receipt to prove the handler rejects it. Same pin and verifier-only
 # features as exo-proofs' host verifier.
-risc0-zkvm = { version = "=3.1.0", default-features = false, features = ["std", "disable-dev-mode"] }
+risc0-zkvm = { version = "=3.2.0", default-features = false, features = ["std", "disable-dev-mode"] }
 
 [package.metadata.cargo-machete]
 # Pre-existing workspace deps used via re-exports or conditional compilation.

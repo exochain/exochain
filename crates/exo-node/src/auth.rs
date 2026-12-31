@@ -290,7 +290,10 @@ fn is_crosschecked_anchor_route(method: &axum::http::Method, path: &str) -> bool
     if method == axum::http::Method::POST {
         return path == ROUTE;
     }
-    if method != axum::http::Method::GET {
+    // axum serves HEAD through the GET handler, so HEAD on the readback
+    // route must take the same scoped-bearer check as GET instead of
+    // falling through to the public-read path.
+    if method != axum::http::Method::GET && method != axum::http::Method::HEAD {
         return false;
     }
     path.strip_prefix("/api/v1/anchors/crosschecked/")
@@ -772,6 +775,37 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(escaped.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn crosschecked_readback_head_is_checked_exactly_like_get() {
+        const URI: &str = "/api/v1/anchors/crosschecked/5353535353535353535353535353535353535353535353535353535353535353";
+        const SCOPED: &str =
+            "Bearer 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        for authorization in [None, Some("Bearer test-token-abc123"), Some(SCOPED)] {
+            let mut statuses = Vec::new();
+            for method in ["GET", "HEAD"] {
+                let mut builder = Request::builder().method(method).uri(URI);
+                if let Some(value) = authorization {
+                    builder = builder.header("Authorization", value);
+                }
+                let response = crosschecked_scoped_bearer_test_app()
+                    .oneshot(builder.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                statuses.push(response.status());
+            }
+            assert_eq!(
+                statuses[0], statuses[1],
+                "HEAD must be refused or accepted exactly like GET ({authorization:?})"
+            );
+            let expected = match authorization {
+                None => StatusCode::UNAUTHORIZED,
+                Some(SCOPED) => StatusCode::OK,
+                Some(_) => StatusCode::FORBIDDEN,
+            };
+            assert_eq!(statuses[1], expected, "HEAD {authorization:?}");
+        }
     }
 
     #[tokio::test]
