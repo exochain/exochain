@@ -50,7 +50,7 @@ Out of scope (issue #907, "Objective"):
 | `docs/quality/blind-discovery/PROTOCOL.md` | Method, controls, comparability, review. Public. | EXOCHAIN core (documentation) |
 | `docs/quality/blind-discovery/RUBRIC.md` | Prompt rules, scoring scales, pre-registration slots. Public. | EXOCHAIN core (documentation) |
 | `docs/quality/blind-discovery/run-record.schema.json` | Evidence schema for one run. Public. | EXOCHAIN core (documentation) |
-| `docs/quality/blind-discovery/fixtures/*.json` | Three synthetic run records that check the attestation rule (section 6.3) and the Arm D Axis 1 rule (RUBRIC.md section 3.1). No real run data. Public. | EXOCHAIN core (documentation) |
+| `docs/quality/blind-discovery/fixtures/*.json` | Six synthetic run records that check the attestation rule (section 6.3), the Arm D Axis 1 rule (RUBRIC.md section 3.1) and the exclusion rule (section 8.3, RUBRIC.md section 3.2). No real run data. Public. | EXOCHAIN core (documentation) |
 | Sealed instrument (not in the repository until reveal, section 5) | Exact prompts, expected sources, readiness facts. | EXOCHAIN core (documentation) once revealed |
 | Agent transcripts, screenshots, search result pages | Raw run output. | Imported evidence |
 
@@ -512,6 +512,8 @@ Each run produces one JSON record that validates against
 - false statements, copied verbatim, each with the frozen fact it contradicts;
 - missing statements: each pre-registered readiness fact the agent did not
   address;
+- on a post-change record only, any exclusion for a frozen fact that went out
+  of date, and the revised run label that goes with it;
 - contamination and deviation flags;
 - the SHA-256 of the raw transcript file.
 
@@ -587,12 +589,23 @@ which applied:
   change what agents find. The report lists the commit range.
 - **External events.** A new release, a registry change or outside coverage
   between the phases changes the frozen facts or the findable sources. The
-  frozen facts are not edited. A fact that became out of date is marked
-  `fact_changed` in the post-change scoring, with a dated observation, and is
-  reported separately.
+  frozen facts are not edited, and every entry is scored against them in both
+  phases. A fact that went out of date is recorded afterwards as a dated
+  exclusion on the post-change record, apart from the score, and the scored
+  and revised counts are both reported (`RUBRIC.md`, sections 3.2 and 5).
 - **Instrument exposure.** The public issues and this folder may be indexed by
   the time of the post-change run (section 5.7).
 - **Prompt sensitivity.** Results hold for the sealed prompt wording only.
+
+Three files in `fixtures/` check the exclusion rule with a synthetic registry
+change between the phases. `fact-changed-post-change-allowed.json` is a
+post-change record whose entry keeps the label `false` and whose run keeps
+its label, with the exclusion and the revised label recorded beside them. It
+validates. `fact-changed-baseline-rejected.json` is the same record as a
+baseline, and the schema rejects it. `fact-changed-label-rejected.json` uses
+`fact_changed` as a label, and the schema rejects it. The check in section
+6.3, run with these three file names, prints `True` for the first file and
+`False` for the other two.
 
 **Reference projects.** The sealed instrument names a small fixed set of other
 projects whose documentation the maintainers do not control. The scorer
@@ -626,8 +639,9 @@ run records.
   is taken from the top of the list within each phase. The operator cannot
   choose the sample.
 - Blinding: the transcripts are given to the reviewer with the phase label,
-  run date and the original scores removed. The reviewer scores them with the
-  frozen rubric.
+  run date, the original scores and any exclusions and revised labels
+  removed. The reviewer scores them with the frozen rubric, against the
+  frozen facts.
 - The reviewer also checks the runner attestation and its supporting files for
   each sampled run, and the checks in section 5.6.
 
@@ -636,11 +650,16 @@ The order under Option 2 is fixed:
 1. The reviewer scores every sampled transcript blind and records those
    scores in a dated private record.
 2. Only after that record exists does the reviewer receive the phase labels,
-   run dates, original scores, attestations and supporting files. The blind
-   scores are not changed afterwards. A later correction is recorded
-   separately, with its date and reason.
-3. The reviewer then finishes the private audit: the attestation checks above
-   and the private check in section 5.6. This is done before the reveal
+   run dates, original scores, exclusions, attestations and supporting files.
+   The blind scores are not changed afterwards. A later correction is
+   recorded separately, with its date and reason.
+3. The reviewer then finishes the private audit: the attestation checks
+   above, a check of each exclusion on a sampled run and the private check in
+   section 5.6. For an exclusion the reviewer confirms that the record is
+   post-change, that the observation is later than the baseline freeze, that
+   the source shows it, and that the entry's label and the run label were
+   left as scored. An exclusion that fails is struck from the revised counts
+   and listed in the report. This is done before the reveal
    (section 5.5), and its result goes in a second dated private record.
 4. The published check in section 5.6 follows the reveal.
 

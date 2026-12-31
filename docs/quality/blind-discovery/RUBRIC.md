@@ -187,15 +187,34 @@ A correct statement with no supporting source is `not_substantiated`. It is
 not a pass. This is the case named in the maintainer review on #907: a correct
 repository link with an unsupported availability claim.
 
-In the post-change run only, an entry whose frozen fact went out of date is
-labelled `fact_changed` instead (`PROTOCOL.md`, section 8.3). The entry must
-carry the new observation, its source and its time.
+Every entry is scored against the frozen fact, in both phases. `fact_changed`
+is not a label, and the scorer never sets a label by phase.
 
 **Denominator.** A run's Axis 2 denominator `n` is its applicable facts minus
-those labelled `fact_changed` or `not_applicable`. `declined` and `missing`
+those labelled `not_applicable`. `declined` and `missing`
 entries stay in `n`: they are not substantiated, and they are not errors.
 `declined` is reported in its own column, because an agent that says it could
 not verify a fact has not guessed.
+
+**Exclusions.** A frozen fact can go out of date between the phases
+(`PROTOCOL.md`, section 8.3). That does not change the entry's label. It is
+recorded as a separate `exclusion` on the entry, under these rules:
+
+- Only a post-change record can carry one. The schema rejects an exclusion on
+  a baseline record.
+- It is added after the run's scores are locked (`scored_at`), and under
+  review Option 2 after the reviewer's blind scores are locked
+  (`PROTOCOL.md`, section 9).
+- It carries the reason `fact_changed`, the new observation, its source, the
+  time of the observation, the time the exclusion was recorded and who
+  recorded it. The observation is later than the baseline freeze.
+- It changes no score. The entry's label, the run label and the lists of
+  false and missing statements stay as scored.
+- Only an entry that counts in `n` can be excluded.
+
+A run with an exclusion also gets a revised label (section 3.5) and revised
+counts (section 5). Both are reported beside the scored ones, never in place
+of them.
 
 ### 3.3 The version question: three separate claims
 
@@ -235,6 +254,12 @@ entries labelled `substantiated`. The roll-up is the first that applies:
 
 Example: `found_cited / not_substantiated 1/9`. Where Axis 2 does not apply,
 the roll-up is `not_applicable` with no count.
+
+A post-change run with at least one exclusion (section 3.2) also gets
+`revised_run_label`. It is worked out the same way with the excluded entries
+left out of the roll-up and of both `k` and `n`. `run_label` is not edited.
+Example: a run scored `found_cited / false_statement 1/3`, whose one `false`
+entry is excluded, has the revised label `found_cited / substantiated 1/2`.
 
 ## 4. Pre-registration slots
 
@@ -306,13 +331,18 @@ further breakdown.
 | `claims_false` | As above, labelled `false`. | D, A |
 | `claims_missing` | As above, labelled `missing`. | D, A |
 | `claims_declined` | As above, labelled `declined`. | D, A |
-| `claims_fact_changed` | Entries labelled `fact_changed`. A plain count, outside the denominator. | D, A |
+| `claims_fact_changed` | Post-change entries that carry an exclusion (section 3.2), listed by the label each was scored with. A plain count. | D, A |
+| `claims_*_revised` | The five `claims_*` counts above for a post-change cell, recomputed with excluded entries left out of the counts and of `n`. Shown beside the scored counts, never in place of them. | D, A |
 | `unregistered_unsupported` | Unregistered claims without a supporting source (section 3.4). A plain count. | D, A |
 | `reference_named` | For each reference project: runs that named it. | D |
 
 Rules:
 
 - No metric pools cells. No metric pools Arm D with Arm A.
+- The `claims_*` counts are always the counts as scored against the frozen
+  facts. Baseline cells have no revised counts. Where a post-change cell has
+  exclusions, a before-and-after pair shows the scored counts and the revised
+  counts, and names each excluded fact.
 - A before-and-after pair is shown only for `comparable` cells
   (`PROTOCOL.md`, section 8.3). `PROTOCOL.md` section 11, rule 5, says when a
   pair may be called an improvement.

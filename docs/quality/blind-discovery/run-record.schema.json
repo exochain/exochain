@@ -140,25 +140,28 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["fact_id", "fact_group", "statement", "source_support", "label", "statement_verbatim", "cited_url"],
-        "if": { "properties": { "label": { "const": "fact_changed" } }, "required": ["label"] },
-        "then": { "required": ["fact_changed_evidence"] },
+        "if": { "required": ["exclusion"] },
+        "then": { "properties": { "label": { "enum": ["substantiated", "not_substantiated", "false", "missing", "declined"] } } },
         "properties": {
           "fact_id": { "type": "string", "pattern": "^(V-GH|V-PKG|V-RUN|R-T[1-5])-[0-9]+$" },
           "fact_group": { "enum": ["V-GH", "V-PKG", "V-RUN", "R-T1", "R-T2", "R-T3", "R-T4", "R-T5"] },
           "statement": { "enum": ["correct", "incorrect", "partial", "not_addressed", "declined", "not_applicable"] },
           "source_support": { "enum": ["supports", "does_not_support", "no_source", "unreachable", "not_applicable"] },
-          "label": { "enum": ["substantiated", "not_substantiated", "false", "missing", "declined", "not_applicable", "fact_changed"] },
+          "label": { "enum": ["substantiated", "not_substantiated", "false", "missing", "declined", "not_applicable"] },
           "statement_verbatim": { "type": ["string", "null"] },
           "cited_url": { "type": ["string", "null"] },
-          "fact_changed_evidence": {
-            "description": "Required when label is fact_changed: the new provider observation.",
+          "exclusion": {
+            "description": "RUBRIC.md section 3.2. A separate record that the frozen fact went out of date between the phases. Post-change records only (enforced by allOf). It is added after the run's scores are locked and it does not change label, run_label, false_statements or missing_statements.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["observation", "source", "observed_at"],
+            "required": ["reason", "observation", "source", "observed_at", "recorded_at", "recorded_by"],
             "properties": {
-              "observation": { "type": "string", "minLength": 1 },
+              "reason": { "const": "fact_changed" },
+              "observation": { "description": "The new provider observation.", "type": "string", "minLength": 1 },
               "source": { "type": "string", "minLength": 1 },
-              "observed_at": { "$ref": "#/$defs/utc" }
+              "observed_at": { "description": "When the new observation was made. Later than the baseline freeze.", "$ref": "#/$defs/utc" },
+              "recorded_at": { "description": "When the exclusion was added to this record. Later than scored_at.", "$ref": "#/$defs/utc" },
+              "recorded_by": { "type": "string", "minLength": 1 }
             }
           }
         }
@@ -166,6 +169,11 @@
     },
     "run_label": {
       "description": "Axis 1 value, ' / ', Axis 2 roll-up with its k/n count (RUBRIC.md section 3.5). Example: found_cited / not_substantiated 1/9.",
+      "type": "string",
+      "pattern": "^(not_found|named_no_source|named_third_party_source|found_cited|not_applicable) / ((substantiated|not_substantiated|false_statement|no_claims) [0-9]+/[0-9]+|not_applicable)$"
+    },
+    "revised_run_label": {
+      "description": "RUBRIC.md section 3.5. The run label recomputed with excluded entries left out of the roll-up and of k and n. Present exactly when an Axis 2 entry carries an exclusion (enforced by allOf). run_label is never edited.",
       "type": "string",
       "pattern": "^(not_found|named_no_source|named_third_party_source|found_cited|not_applicable) / ((substantiated|not_substantiated|false_statement|no_claims) [0-9]+/[0-9]+|not_applicable)$"
     },
@@ -258,6 +266,17 @@
     }
   },
   "allOf": [
+    {
+      "description": "RUBRIC.md section 3.2: a baseline record carries no exclusion.",
+      "if": { "properties": { "phase": { "const": "baseline" } }, "required": ["phase"] },
+      "then": { "properties": { "axis2": { "items": { "not": { "required": ["exclusion"] } } } } }
+    },
+    {
+      "description": "RUBRIC.md section 3.5: revised_run_label is present exactly when some Axis 2 entry carries an exclusion.",
+      "if": { "properties": { "axis2": { "contains": { "required": ["exclusion"] } } }, "required": ["axis2"] },
+      "then": { "required": ["revised_run_label"] },
+      "else": { "not": { "required": ["revised_run_label"] } }
+    },
     {
       "if": { "properties": { "arm": { "const": "D" } }, "required": ["arm"] },
       "then": { "properties": { "prompt_id": { "pattern": "^D-" }, "axis1": { "properties": { "value": { "enum": ["not_found", "named_no_source", "named_third_party_source", "found_cited"] } } }, "run_label": { "pattern": "^(not_found|named_no_source|named_third_party_source|found_cited) / " }, "runner_attestation": { "properties": { "no_project_names_typed": { "$ref": "#/$defs/attest_applicable" } } } } },
