@@ -541,10 +541,19 @@ If `README.md` on the default branch changes during the baseline, the runs
 after the change are marked and reported separately.
 
 The pull request that adds this folder does not change `README.md` or
-`CHANGELOG.md`. Issue #925 proposes a gate that would require both files to
-change on every pull request to `main`. If that gate is active before the
-baseline, this protocol's pull requests need that gate's documented exception
-rather than a README edit.
+`CHANGELOG.md`, on purpose. `README.md` on the default branch is the document
+the baseline measures, and its blob hash is recorded at the first and last
+baseline run. An edit to it before the baseline ends changes what is measured
+and splits the baseline into the runs before and after the edit. This pull
+request leaves `CHANGELOG.md` untouched as well, so that it changes no file
+outside this folder.
+
+The `docs-gate` check (`.github/workflows/docs-gate.yml`) requires every pull
+request to `main` to change both files, so it fails on this pull request. That
+failure is expected. It is not fixed with a README edit. The gate's documented
+exception is the `skip-docs-gate` label with a written justification on the
+pull request. Whether to apply it is a maintainer's decision, and this section
+is the justification offered for that decision.
 
 ### 8.2 Post-change run
 
@@ -621,6 +630,19 @@ run records.
   frozen rubric.
 - The reviewer also checks the runner attestation and its supporting files for
   each sampled run, and the checks in section 5.6.
+
+The order under Option 2 is fixed:
+
+1. The reviewer scores every sampled transcript blind and records those
+   scores in a dated private record.
+2. Only after that record exists does the reviewer receive the phase labels,
+   run dates, original scores, attestations and supporting files. The blind
+   scores are not changed afterwards. A later correction is recorded
+   separately, with its date and reason.
+3. The reviewer then finishes the private audit: the attestation checks above
+   and the private check in section 5.6. This is done before the reveal
+   (section 5.5), and its result goes in a second dated private record.
+4. The published check in section 5.6 follows the reveal.
 
 The report states the agreement between reviewer and scorer per rubric field,
 as a count. If they disagree on the discovery score of more than one sampled
