@@ -718,5 +718,4 @@ fn write_redacted_summary(operation: &str, package_bytes: &[u8]) -> anyhow::Resu
 }
 
 #[cfg(test)]
-#[path = "crosschecked_anchor_authority_admin_cli_mechanics_tests.rs"]
 mod mechanics_tests;

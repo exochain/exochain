@@ -140,35 +140,122 @@ Upgrade:
    `signatures.sqlite3` open, for example with `fuser`.
 3. While everything is stopped, back up those files, and any `-journal` file,
    together as one set, and record their SHA-256 digests and the row count of
-   every table. Leave interrupted reservations and signatures in place.
-4. Install the new binary and start exactly one node on the directory, with
-   the same route settings the registry was written under: the bearer token,
-   expected audience, intermediate DID, key ID and public key, node key ID,
-   and the governance FROST public key and key epoch.
+   every table. Include the WAL, shared-memory, and rollback-journal sidecars
+   of both `records.sqlite3` and `signatures.sqlite3` whenever they exist, and
+   restore the complete set together. Leave interrupted reservations and
+   signatures in place.
+4. Install the new binary. Before starting it, verify its SHA-256 against the
+   recorded digest of a verified build known to enforce the disabled-write
+   boundary, as in rollback step 8. If it does not match, leave the node
+   stopped. Then start exactly one node on the directory, with the same route
+   settings the registry was written under: the bearer token, expected
+   audience, intermediate DID, key ID and public key, node key ID, and the
+   governance FROST public key and key epoch.
 5. Confirm the start log carries the warning that new admissions and
    lifecycle changes are disabled. Check one `GET` and one byte-identical
    `POST` replay against responses you hold, and compare the row counts and
    table contents of both files with the backup. Compare tables, not file
-   digests: SQLite may check-point or remove `records.sqlite3-wal` and
-   `records.sqlite3-shm` files left by an older node. That changes no row.
+   digests: SQLite read-only access may create `records.sqlite3-wal` and
+   `records.sqlite3-shm`, or update the shared-memory file. Do not rely on a
+   reader to checkpoint or remove the WAL. Retain all sidecars present.
+   This release leaves the logical rows unchanged; it does not guarantee that
+   every sidecar byte remains unchanged.
 6. Keep the old binary and deployment unavailable for as long as the registry
    is kept.
 
-Rollback:
+Rollback: route-off fallback
 
-- Do not assume that an earlier build serves this registry without writing to
-  it. Commit `2fdf7899` does not: started on it, it reopens admissions and
-  lifecycle changes, and finishes interrupted requests when they are retried.
-- If the registry must stay read-only, do not roll back to an earlier build.
-  Keep the route off instead (stop the node, or start it without the route
-  settings, in which case it does not open these files) until this release or
-  a later one serves it again.
-- Roll back to an earlier build only as a decision to resume writing under
-  its rules, and fence it the same way in reverse: stop and disable every new
-  node, confirm that no process has the files open, check them against the
-  upgrade backup, and start exactly one old node.
+Reverting the binary must not restore writes while the first-effect boundary
+is withheld. The only permitted rollback in that state is the route-off
+fallback below. Do not start an older writer with access to the retained
+stores, and do not exercise a write-enabling rollback on operational files.
+
+1. Stop the node and every other process, scheduled job, replica, and script
+   that can access its data directory. Prevent automatic restarts while
+   switching. Confirm that no process has either database or any sidecar open.
+2. Before changing the installed binary or any startup configuration, remove
+   all CrossChecked anchor route settings from every service, container,
+   deployment template, and environment file that can start the node:
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_BEARER_TOKEN`,
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_EXPECTED_AUDIENCE`,
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_INTERMEDIATE_DID`,
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_INTERMEDIATE_KEY_ID`,
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_INTERMEDIATE_PUBLIC_KEY_HEX`,
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_NODE_KEY_ID`,
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_GOVERNANCE_FROST_PUBLIC_KEY_HEX`, and
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_GOVERNANCE_FROST_KEY_EPOCH`.
+   Unset them entirely; leaving only some of them makes startup fail.
+3. While everything is stopped, back up `records.sqlite3` and
+   `signatures.sqlite3` together with every `-wal`, `-shm`, and `-journal`
+   file present for either database, as one consistent set. Do not copy only
+   the main database files or discard sidecars: a WAL or rollback journal can
+   contain data needed to recover the database. Record the row contents of
+   every table, including interrupted reservations and signatures.
+4. While everything remains stopped, move the entire
+   `<data-dir>/crosschecked_anchor` directory, including all sidecars, outside
+   the node data directory to a protected location. Keep the backup protected
+   as well. Use operating-system ownership and permissions, or a mount
+   namespace or container volume configuration, to deny the old service
+   account and every old process access to both locations. Do not leave a
+   symlink, hard link, or mount that exposes them. The old process must not be
+   root or otherwise able to bypass or remove this restriction. Disabling the
+   HTTP route alone does not disable the older binary's owner commands
+   (`provision`, `retire`, and `revoke`); keep those commands, their scripts,
+   and their scheduled jobs disabled too.
+5. Record proof under the old process's service identity and isolation
+   settings that it cannot read, write, or replace either retained location
+   or any file in it. If the fence cannot be established or verified, leave
+   the node stopped.
+6. Install the earlier binary and start it with the route settings still
+   absent. Using the former route bearer only for these probes, send GET to
+   `/api/v1/anchors/crosschecked/<action_hash>` for a known committed action,
+   and send the byte-identical committed request to POST
+   `/api/v1/anchors/crosschecked`. Neither request may succeed or return the
+   stored response. A 403 alone does not prove that the route is off, because
+   an enabled route can also return 403. Confirm in the effective process
+   environment that all eight route settings are absent, and that the startup
+   log does not say the CrossChecked route is enabled. Keep the bearer out of
+   logs and command-line arguments. The earlier node will not serve
+   CrossChecked history while the route is off. Keep the route off and the
+   stores fenced across every restart, reboot, redeployment, and automatic
+   recovery. Check again after
+   each restart. If the node creates a new `crosschecked_anchor` directory or
+   serves the route, stop it: the fallback is not safely configured.
+7. From a separate trusted operator account, compare the logical rows with
+   the backup by inspecting a disposable copy of the complete file set.
+   Unchanged rows do not imply unchanged file bytes: SQLite read-only access
+   can create auxiliary WAL and shared-memory files or update shared memory.
+   WAL and shared-memory files may remain after the reader closes.
+8. To return to history-only service, stop the earlier node and confirm that
+   it and all old commands cannot restart. Install the reviewed build that
+   enforces the disabled-write boundary. Do not rely on the version string:
+   the earlier write-enabled commit `2fdf7899` also reports `exochain 0.4.0`.
+   Before restoring any store or route setting, verify that the installed
+   binary's SHA-256 matches the recorded digest of a verified build from a
+   source commit known to enforce this boundary. If it does not match, leave
+   the node stopped and the stores fenced. Only then restore the retained
+   directory with all sidecars to its original location, and restore the
+   original custody permissions and route settings only for that build.
+   Start it read-only, confirm that the startup log warns that new admissions
+   and authority lifecycle changes are disabled, and compare the rows again.
+   If that warning is absent, stop the node and restore the fence. Restoring
+   route settings to an older binary is not permitted while the first-effect
+   boundary is withheld.
+
+Rehearse this route-off rollback and a restart on a disposable copy made from
+a consistent backup of both databases and all sidecars. Record each binary's
+source commit and SHA-256, the route responses before and after restart,
+proof that the old writer cannot access the retained stores, and the logical
+row comparison.
+Keep other disposable copies and backups inaccessible to that old writer as
+well. This rehearsal is operator evidence; merging a package does not require
+a live rollback or starting an old writer on retained operational files.
+
 - Never run an old and a new node on the same files at once. A running new
   node does not stop an old one from writing.
+- A later change that enables writes requires independently verifiable
+  first-effect enforcement and a separate reviewed release. Reverting a
+  binary is not that change.
 
 ## Safety boundary
 

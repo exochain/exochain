@@ -3,8 +3,6 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use crate::crosschecked_anchor_governance_support as governance_support;
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -47,6 +45,8 @@ use governance_support::{
 };
 use tempfile::TempDir;
 use tower::ServiceExt;
+
+use crate::crosschecked_anchor_governance_support as governance_support;
 
 const AUDIENCE: &str = "crosschecked.production";
 const INTERMEDIATE_DID: &str = "did:exo:crosschecked-intermediate";

@@ -155,8 +155,9 @@ Constitutional CI run
 succeeded on the preparation baseline `2fdf789919a5500bad5d37f928165c9f70a57d87` on 2026-12-17.
 All 43 jobs passed, including All Constitutional Gates and Release Candidate Readiness.
 Run [41359466850](https://github.com/exochain/exochain/actions/runs/41359466850) on `2be25492` is history only.
-Neither run covers the merge commit of this change.
-Do not transfer either run, or the pull request checks, forward (`docs/continuous-release.md`).
+Later Gate 10 evidence on `29e8ef90` and its pre-merge test merge `93e2a40c` is listed in the Candidate section below.
+None of these runs covers the merge commit of this change.
+Do not transfer these runs, or the pull request checks, forward (`docs/continuous-release.md`).
 Constitutional CI on the merge commit: pending.
 
 ## SBOM reconciliation
@@ -186,13 +187,29 @@ This value is kept as historical evidence only. It is not the reference for this
 
 ### Candidate
 
-The release pull request does not change `Cargo.toml`, `Cargo.lock`, `crates/`,
+The release pull request changes `crates/exo-node/` under `crates/`.
+[Commit `29e8ef90`](https://github.com/exochain/exochain/commit/29e8ef90dcdeabdd20a1f0d53600d9ae0e060f0a) disables CrossChecked anchor writes for 0.4.0 (#880).
+The follow-up change in this release pull request formats node tests, moves the admin CLI tests into their parent module, and clarifies a comment.
+The release pull request does not change `Cargo.toml`, `Cargo.lock`,
 `tools/verify_release_sbom.py` or `tools/test_verify_release_sbom.sh`.
-The candidate therefore pins the same digest as the preparation baseline.
+The SBOM was regenerated locally after these node changes, using `tools/test_verify_release_sbom.sh` on an isolated snapshot containing those changes.
+The regenerated canonical digest equals the pinned digest of the preparation baseline, so the candidate retains that digest.
 The authoritative candidate canonical digest for cargo-cyclonedx 0.5.9 is:
 `dfd65e295833b380dd79193e54ab9c6bf167fa394d638ea490a7707d08cf7893`
+
+Hosted Gate 10 evidence on the earlier head `29e8ef90`:
+
+- [Gate 10 on the push run](https://github.com/exochain/exochain/actions/runs/52866077449/job/163659541188#step:12:1), on `29e8ef90`.
+- [Gate 10 on the pull request run](https://github.com/exochain/exochain/actions/runs/52866083424/job/163659562136#step:12:1), on the pre-merge test merge [`93e2a40c`](https://github.com/exochain/exochain/commit/93e2a40cf2addc53344c49ea1cd85c7f912747f7) of `29e8ef90` into `2fdf7899`.
+
+Both Gate 10 jobs passed: each accepted all 33 canonical SBOM files against the pinned digest and rejected the same inventory after one file changed.
+Both complete workflow runs failed because of Gate 5 (Format Check) and Gate 9 (Repo Hygiene).
+Those two runs do not cover the commit that contains this correction.
+Fresh CI results, including Gate 10, for the release pull request head that contains this correction are linked in that pull request's description after the push, because a commit cannot contain its own CI results.
+The pre-merge test merge is not the merge commit to be tagged.
+A matching SBOM does not identify the shipped node bytes.
 Gate 10 evidence on the merge commit: pending.
-If any of those inputs changes before merge, the digest must be regenerated and reviewed.
+If `Cargo.toml`, `Cargo.lock`, any file under `crates/`, or either SBOM tool above changes before merge, the digest must be regenerated and reviewed.
 
 ### Blocking comparison before the first registry write
 

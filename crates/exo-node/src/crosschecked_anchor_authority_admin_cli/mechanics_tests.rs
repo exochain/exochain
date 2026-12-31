@@ -3,7 +3,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-#[path = "../tests/support/crosschecked_anchor_governance.rs"]
+#[path = "../../tests/support/crosschecked_anchor_governance.rs"]
 mod governance_support;
 
 use std::{
@@ -1238,7 +1238,7 @@ fn cross_implementation_governance_fixture_is_exact_and_self_verifying() {
         "authorization_artifact_sha256_hex": hex::encode(Sha256::digest(&authorization_artifact_cbor)),
     });
     let locked: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tools/cross-impl-test/fixtures/crosschecked_anchor_authority_governance_v1.json"
+        "../../../../tools/cross-impl-test/fixtures/crosschecked_anchor_authority_governance_v1.json"
     ))
     .expect("locked cross-implementation fixture JSON");
     assert_eq!(

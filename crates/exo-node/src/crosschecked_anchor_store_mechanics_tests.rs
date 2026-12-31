@@ -3,8 +3,6 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use crate::crosschecked_anchor_governance_support as governance_support;
-
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -34,6 +32,8 @@ use governance_support::{
     retirement_authorization,
 };
 use tempfile::TempDir;
+
+use crate::crosschecked_anchor_governance_support as governance_support;
 
 const AUDIENCE: &str = "crosschecked.production";
 const INTERMEDIATE_DID: &str = "did:exo:crosschecked-intermediate";

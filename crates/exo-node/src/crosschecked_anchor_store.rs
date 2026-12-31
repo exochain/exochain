@@ -1098,8 +1098,14 @@ impl AnchorStore {
 
     fn connection(&self) -> Result<Connection, AnchorStoreError> {
         let connection = if self.writes_disabled() {
-            // Read-only: SQLite creates no journal, WAL or shared-memory file
-            // for a read-only connection, and refuses every write.
+            // Read-only: this connection refuses writes and leaves the logical
+            // rows unchanged. Auxiliary file bytes may still change: SQLite can
+            // create WAL and shared-memory files or update shared memory. Do not
+            // rely on this reader to checkpoint or remove the WAL. Compare rows
+            // rather than file digests. For a backup, stop all users of the
+            // databases and retain records.sqlite3 and signatures.sqlite3
+            // together with any -wal, -shm, and -journal sidecar files as one
+            // consistent set.
             Connection::open_with_flags(
                 &self.path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
