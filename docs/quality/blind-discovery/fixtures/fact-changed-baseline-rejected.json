@@ -80,6 +80,8 @@
         "reason": "fact_changed",
         "observation": "The example registry lists 0.2.0 as the newest version of the example package.",
         "source": "https://registry.example/packages/example-package",
+        "effective_at": "2026-02-15T10:00:00Z",
+        "effective_source": "The example registry shows 2026-02-15T10:00:00Z as the publication time of 0.2.0.",
         "observed_at": "2026-02-15T12:00:00Z",
         "recorded_at": "2026-03-02T09:00:00Z",
         "recorded_by": "fixture-scorer"

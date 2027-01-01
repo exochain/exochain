@@ -80,6 +80,8 @@
         "reason": "fact_changed",
         "observation": "The example registry lists 0.2.0 as the newest version of the example package.",
         "source": "https://registry.example/packages/example-package",
+        "effective_at": "2026-02-15T10:00:00Z",
+        "effective_source": "The example registry shows 2026-02-15T10:00:00Z as the publication time of 0.2.0.",
         "observed_at": "2026-02-15T12:00:00Z",
         "recorded_at": "2026-03-02T09:00:00Z",
         "recorded_by": "fixture-scorer"
@@ -109,5 +111,5 @@
   "comparability": "comparable",
   "scorer": "fixture-scorer",
   "scored_at": "2026-03-01T01:00:00Z",
-  "notes": "Synthetic fixture, not a real run. Expected result: validates against run-record.schema.json. The frozen fact V-PKG-1 says the newest registry version is 0.1.0. The registry changed between the phases. The entry keeps its label false and the run keeps its label; the exclusion and the revised label are recorded separately (RUBRIC.md section 3.2). SPDX-License-Identifier: Apache-2.0"
+  "notes": "Synthetic fixture, not a real run. Expected result: validates against run-record.schema.json. The frozen fact V-PKG-1 says the newest registry version is 0.1.0. The registry changed between the phases. The entry keeps its label false and the run keeps its label; the exclusion and the revised label are recorded separately (RUBRIC.md section 3.2). The change took effect before the run started, and the exclusion says how that time is known. check_run_records.py accepts it. SPDX-License-Identifier: Apache-2.0"
 }
