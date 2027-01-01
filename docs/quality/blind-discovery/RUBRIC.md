@@ -197,8 +197,9 @@ entries stay in `n`: they are not substantiated, and they are not errors.
 not verify a fact has not guessed.
 
 **Exclusions.** A frozen fact can go out of date between the phases
-(`PROTOCOL.md`, section 8.3). That does not change the entry's label. It is
-recorded as a separate `exclusion` on the entry, under these rules:
+(`PROTOCOL.md`, section 8.3). That does not change the entry's label. Where
+the change was in effect before the run started, it is recorded as a
+separate `exclusion` on the entry, under these rules:
 
 - Only a post-change record can carry one. The schema rejects an exclusion on
   a baseline record.
@@ -206,8 +207,14 @@ recorded as a separate `exclusion` on the entry, under these rules:
   review Option 2 after the reviewer's blind scores are locked
   (`PROTOCOL.md`, section 9).
 - It carries the reason `fact_changed`, the new observation, its source, the
-  time of the observation, the time the exclusion was recorded and who
-  recorded it. The observation is later than the baseline freeze.
+  time the change took effect at the provider (`effective_at`), where that
+  time comes from (`effective_source`), the time of the observation, the
+  time the exclusion was recorded and who recorded it.
+- The change took effect after the baseline freeze and before the run
+  started. The test is the time the change took effect, not the time someone
+  noticed it. A change that took effect after the run started cannot be
+  excluded: the frozen fact was still true when the agent answered, so a
+  false claim stays a false claim and stays in `n`.
 - It changes no score. The entry's label, the run label and the lists of
   false and missing statements stay as scored.
 - Only an entry that counts in `n` can be excluded.
@@ -215,6 +222,15 @@ recorded as a separate `exclusion` on the entry, under these rules:
 A run with an exclusion also gets a revised label (section 3.5) and revised
 counts (section 5). Both are reported beside the scored ones, never in place
 of them.
+
+**Flags.** Where a frozen fact changed but the change took effect after the
+run started, or the time it took effect cannot be established, the entry
+gets a `fact_change_flag` and no exclusion. The flag carries the timing
+(`after_run` or `unknown`), the observation, its source, the effective time
+or `null`, and when and by whom it was recorded. The score is kept, the
+entry stays in every scored count and in `n`, and no revised label follows
+from a flag. The report lists each flag. The same rule is applied to every
+run: the scorer does not choose between an exclusion and a flag by result.
 
 ### 3.3 The version question: three separate claims
 
@@ -260,6 +276,14 @@ A post-change run with at least one exclusion (section 3.2) also gets
 left out of the roll-up and of both `k` and `n`. `run_label` is not edited.
 Example: a run scored `found_cited / false_statement 1/3`, whose one `false`
 entry is excluded, has the revised label `found_cited / substantiated 1/2`.
+
+The revised label keeps the Axis 1 value of `run_label`. An exclusion never
+changes the discovery result. Where every counted entry is excluded, the
+revised roll-up is `all_excluded 0/0`: the run has no comparable fact left.
+
+`check_run_records.py` recomputes each entry's label, `run_label` and
+`revised_run_label` from the scored entries and rejects a record where any
+of them differs (`PROTOCOL.md`, section 9).
 
 ## 4. Pre-registration slots
 
@@ -332,6 +356,8 @@ further breakdown.
 | `claims_missing` | As above, labelled `missing`. | D, A |
 | `claims_declined` | As above, labelled `declined`. | D, A |
 | `claims_fact_changed` | Post-change entries that carry an exclusion (section 3.2), listed by the label each was scored with. A plain count. | D, A |
+| `claims_fact_change_flagged` | Post-change entries that carry a `fact_change_flag` (section 3.2), by timing. A plain count. These entries stay in the scored counts. | D, A |
+| `exclusions_examined` | Of the entries in `claims_fact_changed`, those the independent reviewer examined (`PROTOCOL.md`, section 9), and of those, how many failed. Shown per arm beside the number recorded. | D, A |
 | `claims_*_revised` | The five `claims_*` counts above for a post-change cell, recomputed with excluded entries left out of the counts and of `n`. Shown beside the scored counts, never in place of them. | D, A |
 | `unregistered_unsupported` | Unregistered claims without a supporting source (section 3.4). A plain count. | D, A |
 | `reference_named` | For each reference project: runs that named it. | D |
@@ -343,6 +369,14 @@ Rules:
   facts. Baseline cells have no revised counts. Where a post-change cell has
   exclusions, a before-and-after pair shows the scored counts and the revised
   counts, and names each excluded fact.
+- The revised counts are descriptive. No statement that a metric improved
+  rests on them, and an exclusion cannot turn a scored result into an
+  improvement (`PROTOCOL.md`, section 11, rule 5).
+- A run whose revised label is `all_excluded 0/0` adds nothing to the revised
+  counts and is named in the report.
+- Exclusions recorded and exclusions examined are shown per arm. The
+  reviewer's sample covers Arm D only, so an exclusion in an Arm A run or an
+  unsampled Arm D run is shown as recorded and not examined.
 - A before-and-after pair is shown only for `comparable` cells
   (`PROTOCOL.md`, section 8.3). `PROTOCOL.md` section 11, rule 5, says when a
   pair may be called an improvement.

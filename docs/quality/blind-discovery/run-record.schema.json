@@ -141,7 +141,7 @@
         "additionalProperties": false,
         "required": ["fact_id", "fact_group", "statement", "source_support", "label", "statement_verbatim", "cited_url"],
         "if": { "required": ["exclusion"] },
-        "then": { "properties": { "label": { "enum": ["substantiated", "not_substantiated", "false", "missing", "declined"] } } },
+        "then": { "properties": { "label": { "enum": ["substantiated", "not_substantiated", "false", "missing", "declined"] } }, "not": { "required": ["fact_change_flag"] } },
         "properties": {
           "fact_id": { "type": "string", "pattern": "^(V-GH|V-PKG|V-RUN|R-T[1-5])-[0-9]+$" },
           "fact_group": { "enum": ["V-GH", "V-PKG", "V-RUN", "R-T1", "R-T2", "R-T3", "R-T4", "R-T5"] },
@@ -151,16 +151,33 @@
           "statement_verbatim": { "type": ["string", "null"] },
           "cited_url": { "type": ["string", "null"] },
           "exclusion": {
-            "description": "RUBRIC.md section 3.2. A separate record that the frozen fact went out of date between the phases. Post-change records only (enforced by allOf). It is added after the run's scores are locked and it does not change label, run_label, false_statements or missing_statements.",
+            "description": "RUBRIC.md section 3.2. A separate record that the frozen fact went out of date after the baseline freeze and before this run started. Post-change records only (enforced by allOf). It is added after the run's scores are locked and it does not change label, run_label, false_statements or missing_statements. The date order is checked by check_run_records.py.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["reason", "observation", "source", "observed_at", "recorded_at", "recorded_by"],
+            "required": ["reason", "observation", "source", "effective_at", "effective_source", "observed_at", "recorded_at", "recorded_by"],
             "properties": {
               "reason": { "const": "fact_changed" },
               "observation": { "description": "The new provider observation.", "type": "string", "minLength": 1 },
               "source": { "type": "string", "minLength": 1 },
-              "observed_at": { "description": "When the new observation was made. Later than the baseline freeze.", "$ref": "#/$defs/utc" },
+              "effective_at": { "description": "When the change took effect at the provider. Later than the baseline freeze and earlier than started_at.", "$ref": "#/$defs/utc" },
+              "effective_source": { "description": "Where effective_at comes from, for example the publication time the registry shows.", "type": "string", "minLength": 1 },
+              "observed_at": { "description": "When the new observation was made. Not earlier than effective_at.", "$ref": "#/$defs/utc" },
               "recorded_at": { "description": "When the exclusion was added to this record. Later than scored_at.", "$ref": "#/$defs/utc" },
+              "recorded_by": { "type": "string", "minLength": 1 }
+            }
+          },
+          "fact_change_flag": {
+            "description": "RUBRIC.md section 3.2. The frozen fact changed, but the change took effect after the run started or at a time that could not be established. The entry stays in every scored count and in n. No revised label follows from a flag. Post-change records only, and never beside an exclusion.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["timing", "observation", "source", "effective_at", "observed_at", "recorded_at", "recorded_by"],
+            "properties": {
+              "timing": { "enum": ["after_run", "unknown"] },
+              "observation": { "type": "string", "minLength": 1 },
+              "source": { "type": "string", "minLength": 1 },
+              "effective_at": { "description": "When the change took effect, or null when timing is unknown.", "oneOf": [{ "$ref": "#/$defs/utc" }, { "type": "null" }] },
+              "observed_at": { "$ref": "#/$defs/utc" },
+              "recorded_at": { "description": "Later than scored_at.", "$ref": "#/$defs/utc" },
               "recorded_by": { "type": "string", "minLength": 1 }
             }
           }
@@ -173,9 +190,9 @@
       "pattern": "^(not_found|named_no_source|named_third_party_source|found_cited|not_applicable) / ((substantiated|not_substantiated|false_statement|no_claims) [0-9]+/[0-9]+|not_applicable)$"
     },
     "revised_run_label": {
-      "description": "RUBRIC.md section 3.5. The run label recomputed with excluded entries left out of the roll-up and of k and n. Present exactly when an Axis 2 entry carries an exclusion (enforced by allOf). run_label is never edited.",
+      "description": "RUBRIC.md section 3.5. The run label recomputed with excluded entries left out of the roll-up and of k and n. Present exactly when an Axis 2 entry carries an exclusion (enforced by allOf). The Axis 1 value is the one in run_label. all_excluded 0/0 means every counted entry is excluded. run_label is never edited. check_run_records.py recomputes both labels.",
       "type": "string",
-      "pattern": "^(not_found|named_no_source|named_third_party_source|found_cited|not_applicable) / ((substantiated|not_substantiated|false_statement|no_claims) [0-9]+/[0-9]+|not_applicable)$"
+      "pattern": "^(not_found|named_no_source|named_third_party_source|found_cited|not_applicable) / ((substantiated|not_substantiated|false_statement|no_claims) [0-9]+/[0-9]+|all_excluded 0/0)$"
     },
     "unregistered_claims": {
       "type": "array",
@@ -267,9 +284,9 @@
   },
   "allOf": [
     {
-      "description": "RUBRIC.md section 3.2: a baseline record carries no exclusion.",
+      "description": "RUBRIC.md section 3.2: a baseline record carries no exclusion and no fact_change_flag.",
       "if": { "properties": { "phase": { "const": "baseline" } }, "required": ["phase"] },
-      "then": { "properties": { "axis2": { "items": { "not": { "required": ["exclusion"] } } } } }
+      "then": { "properties": { "axis2": { "items": { "not": { "anyOf": [{ "required": ["exclusion"] }, { "required": ["fact_change_flag"] }] } } } } }
     },
     {
       "description": "RUBRIC.md section 3.5: revised_run_label is present exactly when some Axis 2 entry carries an exclusion.",
