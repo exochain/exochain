@@ -146,7 +146,9 @@ Upgrade:
    signatures in place.
 4. Install the new binary. Before starting it, verify its SHA-256 against the
    recorded digest of a verified build known to enforce the disabled-write
-   boundary, as in rollback step 8. If it does not match, leave the node
+   boundary and to include the RISC Zero 3.2.0 verifier, as in rollback
+   step 8. Complete the pre-start CGR acceptance and rejection check below.
+   If the digest does not match or that check does not pass, leave the node
    stopped. Then start exactly one node on the directory, with the same route
    settings the registry was written under: the bearer token, expected
    audience, intermediate DID, key ID and public key, node key ID, and the
@@ -159,16 +161,28 @@ Upgrade:
    `records.sqlite3-shm`, or update the shared-memory file. Do not rely on a
    reader to checkpoint or remove the WAL. Retain all sidecars present.
    This release leaves the logical rows unchanged; it does not guarantee that
-   every sidecar byte remains unchanged.
+   every sidecar byte remains unchanged. Complete the post-start confirmation
+   below before resuming traffic, and follow the CGR acceptance and rejection
+   check before and after every restart.
 6. Keep the old binary and deployment unavailable for as long as the registry
    is kept.
 
 Rollback: route-off fallback
 
 Reverting the binary must not restore writes while the first-effect boundary
-is withheld. The only permitted rollback in that state is the route-off
-fallback below. Do not start an older writer with access to the retained
-stores, and do not exercise a write-enabling rollback on operational files.
+is withheld, and it must not bring back a CGR proof verifier from before the
+RISC Zero 3.2.0 upgrade. The only permitted rollback in that state is the
+route-off fallback below, and only onto a build that includes both the
+RISC Zero 3.2.0 verifier and the disabled-write boundary. An earlier binary
+without the RISC Zero 3.2.0 upgrade, including commit `2fdf7899`, must not be
+started at all, even with the route off and the stores fenced: that binary
+registers the CGR proof verification tool independently of the CrossChecked
+route and verifies receipts with RISC Zero 3.1.0. Turning the route off
+therefore does not disable that tool, and starting the binary could change
+which receipts are trusted.
+If no permitted fallback build is available, leave the node stopped. Do not
+start an older writer with access to the retained stores, and do not exercise
+a write-enabling rollback on operational files.
 
 1. Stop the node and every other process, scheduled job, replica, and script
    that can access its data directory. Prevent automatic restarts while
@@ -206,8 +220,17 @@ stores, and do not exercise a write-enabling rollback on operational files.
    settings that it cannot read, write, or replace either retained location
    or any file in it. If the fence cannot be established or verified, leave
    the node stopped.
-6. Install the earlier binary and start it with the route settings still
-   absent. Using the former route bearer only for these probes, send GET to
+6. Do not install or start an earlier binary that lacks the RISC Zero 3.2.0
+   upgrade. Install only a fallback build from a source commit that includes
+   both the RISC Zero 3.2.0 verifier and the disabled-write boundary. Before
+   starting it, verify that the installed binary's SHA-256 matches the
+   recorded digest of a verified build from such a source commit, as in
+   step 8. Before starting it, also complete the pre-start CGR acceptance and
+   rejection check below. If no such build is available, the digest does not
+   match, or that check does not pass, leave the node stopped and the stores
+   fenced. Start the verified fallback with
+   the route settings still absent. Using the former route bearer only for
+   these probes, send GET to
    `/api/v1/anchors/crosschecked/<action_hash>` for a known committed action,
    and send the byte-identical committed request to POST
    `/api/v1/anchors/crosschecked`. Neither request may succeed or return the
@@ -215,41 +238,131 @@ stores, and do not exercise a write-enabling rollback on operational files.
    an enabled route can also return 403. Confirm in the effective process
    environment that all eight route settings are absent, and that the startup
    log does not say the CrossChecked route is enabled. Keep the bearer out of
-   logs and command-line arguments. The earlier node will not serve
+   logs and command-line arguments. The fallback node will not serve
    CrossChecked history while the route is off. Keep the route off and the
    stores fenced across every restart, reboot, redeployment, and automatic
    recovery. Check again after
    each restart. If the node creates a new `crosschecked_anchor` directory or
    serves the route, stop it: the fallback is not safely configured.
+   Withhold traffic until the post-start confirmation below passes. Follow the
+   CGR acceptance and rejection check before and after every restart, reboot,
+   redeployment, and automatic recovery. If that check does not pass, stop the
+   node.
 7. From a separate trusted operator account, compare the logical rows with
    the backup by inspecting a disposable copy of the complete file set.
    Unchanged rows do not imply unchanged file bytes: SQLite read-only access
    can create auxiliary WAL and shared-memory files or update shared memory.
    WAL and shared-memory files may remain after the reader closes.
-8. To return to history-only service, stop the earlier node and confirm that
+8. To return to history-only service, stop the fallback node and confirm that
    it and all old commands cannot restart. Install the reviewed build that
-   enforces the disabled-write boundary. Do not rely on the version string:
+   enforces the disabled-write boundary and includes the RISC Zero 3.2.0
+   verifier. Do not rely on the version string:
    the earlier write-enabled commit `2fdf7899` also reports `exochain 0.4.0`.
    Before restoring any store or route setting, verify that the installed
    binary's SHA-256 matches the recorded digest of a verified build from a
-   source commit known to enforce this boundary. If it does not match, leave
-   the node stopped and the stores fenced. Only then restore the retained
-   directory with all sidecars to its original location, and restore the
+   source commit known to enforce this boundary and to include the
+   RISC Zero 3.2.0 verifier. Also complete the pre-start CGR acceptance and
+   rejection check below. If the digest does not match or that check does not
+   pass, leave the node stopped and the stores fenced. Only then restore the
+   retained directory with all sidecars to its original location, and restore the
    original custody permissions and route settings only for that build.
    Start it read-only, confirm that the startup log warns that new admissions
    and authority lifecycle changes are disabled, and compare the rows again.
-   If that warning is absent, stop the node and restore the fence. Restoring
+   If that warning is absent, stop the node and restore the fence. Complete
+   the post-start confirmation below before resuming traffic. Follow the CGR
+   acceptance and rejection check before and after every restart. Restoring
    route settings to an older binary is not permitted while the first-effect
    boundary is withheld.
 
+CGR acceptance and rejection check
+
+Apply this check to the release candidate and to every fallback build. The
+required results are:
+
+- Both current receipts succeed: the Composite receipt
+  `cgr_identity_v3_1_composite_receipt.cbor` and the Groth16 receipt
+  `cgr_identity_v3_1_groth16_receipt.cbor`, each under the current envelope
+  `cgr_identity_v3_1_envelope.cbor`, return success with `replay_ok=true`
+  and `risc0_ok=true`.
+- Both prior RISC Zero 3.1.0 receipts are rejected: the Composite legacy
+  receipt `cgr_identity_v3_1_composite_legacy_receipt.cbor` and the Groth16
+  legacy receipt `cgr_identity_v3_1_groth16_legacy_receipt.cbor`, each under
+  the current envelope and under the legacy envelope
+  `cgr_identity_v3_1_legacy_envelope.cbor`, return a tool error with
+  `risc0_ok=false` even though `replay_ok=true`.
+
+The fixtures are in `crates/exo-cgr-prover/fixtures/`. The two current receipts
+named above were generated with RISC Zero 3.2.0, although their file names
+still contain `v3_1`; the two prior receipts named above are the
+`_legacy_receipt` files. The node test
+`execute_verify_cgr_proof_accepts_current_and_rejects_v3_1_legacy_receipts` in
+`crates/exo-node/src/mcp/tools/proofs.rs` makes exactly these six calls to the
+handler of `exochain_verify_cgr_proof`. It compiles a separate test executable
+from the source and does not run the installed binary.
+
+This node limits each MCP JSON-RPC message to 65,536 bytes
+(`MAX_JSON_RPC_MESSAGE_BYTES` in `crates/exo-node/src/mcp/handler.rs`), on both
+stdio and HTTP+SSE. A request carries the receipt as hexadecimal text, two
+characters per byte. The current and legacy Composite fixture receipts named
+above are 317,208 and 317,218 bytes, so even their hexadecimal text alone
+exceeds that limit. This node refuses those requests as too large without
+verifying the receipt. The current and legacy Groth16 fixture receipts are
+3,285 and 3,291 bytes, and their requests fit within the limit.
+
+Pre-start check. Before the first start, and before every restart, complete
+these steps while the node is stopped:
+
+1. Run that node test from the exact source commit of the installed build.
+   Record the result with that source commit, the build configuration (target,
+   profile, and Cargo features), and the SHA-256 of the binary verified as
+   built from that source commit and configuration. A recorded passing result
+   may be reused only if the source commit, build configuration, and binary
+   digest are unchanged.
+2. Verify that the installed binary's SHA-256 matches that recorded digest. Do
+   this before running the installed binary.
+3. Start a separate `exochain mcp` process over stdio from that installed
+   binary. Set `--data-dir` to a new disposable directory, separate from the
+   node's data directory and without access to the retained stores. Unset all
+   eight CrossChecked route settings and `RISC0_DEV_MODE` for that process.
+   Send `tools/call` requests to `exochain_verify_cgr_proof` for the three
+   Groth16 cases above: the current Groth16 receipt under the current envelope,
+   and the legacy Groth16 receipt under the current envelope and under the
+   legacy envelope. Compare the results with the required results above. Record
+   the three results with the same binary SHA-256, and stop that process
+   afterwards.
+
+The node test covers both receipt kinds at the source level. The separate
+process shows that the installed binary itself accepts and rejects the Groth16
+receipts; it cannot receive the Composite fixture receipts as MCP requests. A
+refusal because a request is too large, or a rejection caused by
+`RISC0_DEV_MODE`, is not one of the six required results. Send the Groth16
+requests with the authorization that the MCP server requires for tool calls.
+
+Post-start confirmation. After every start or restart, withhold traffic until
+the running node's executable is confirmed to have the same recorded SHA-256
+(on Linux, hash `/proc/<pid>/exe`), and `RISC0_DEV_MODE` is confirmed not to be
+enabled in its effective environment. If automatic restart, reboot, or recovery
+cannot enforce the pre-start check and withhold traffic until this confirmation
+passes, prevent automatic restarts and start the node manually while this
+procedure applies.
+
+If any digest differs, any required result is missing or different, or any part
+of the check cannot be completed, stop the node or leave it stopped, and keep
+the CrossChecked stores fenced. Do not serve CGR proof verification from a
+build that has not passed this check.
+
 Rehearse this route-off rollback and a restart on a disposable copy made from
-a consistent backup of both databases and all sidecars. Record each binary's
+a consistent backup of both databases and all sidecars. Use only a permitted
+fallback build for the rehearsal; do not start a binary without the
+RISC Zero 3.2.0 upgrade, even on a disposable copy. Record each binary's
 source commit and SHA-256, the route responses before and after restart,
-proof that the old writer cannot access the retained stores, and the logical
-row comparison.
+proof that the old writer cannot access the retained stores, the logical
+row comparison, and the CGR acceptance and rejection check result after each
+start.
 Keep other disposable copies and backups inaccessible to that old writer as
-well. This rehearsal is operator evidence; merging a package does not require
-a live rollback or starting an old writer on retained operational files.
+well. Check the fence under the old process's service identity without
+starting the old binary. This rehearsal is operator evidence; merging a
+package does not require a live rollback.
 
 - Never run an old and a new node on the same files at once. A running new
   node does not stop an old one from writing.
