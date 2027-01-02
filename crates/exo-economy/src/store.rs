@@ -64,6 +64,18 @@ pub enum EconomyObjectKind {
     ValueEvent,
     MissionSettlement,
     AutomatedSettlementEvent,
+    OrganismOpened,
+    BlueprintPublished,
+    PhaseTransition,
+    AgentSeated,
+    AgentReleased,
+    Heartbeat,
+    CostRecorded,
+    GoalChanged,
+    PolicyActivated,
+    BailmentBound,
+    BailmentReleased,
+    FranchiseReplicated,
 }
 
 impl EconomyObjectKind {
@@ -84,6 +96,18 @@ impl EconomyObjectKind {
             Self::ValueEvent => "value_event",
             Self::MissionSettlement => "mission_settlement",
             Self::AutomatedSettlementEvent => "automated_settlement_event",
+            Self::OrganismOpened => "organism_opened",
+            Self::BlueprintPublished => "blueprint_published",
+            Self::PhaseTransition => "phase_transition",
+            Self::AgentSeated => "agent_seated",
+            Self::AgentReleased => "agent_released",
+            Self::Heartbeat => "heartbeat",
+            Self::CostRecorded => "cost_recorded",
+            Self::GoalChanged => "goal_changed",
+            Self::PolicyActivated => "policy_activated",
+            Self::BailmentBound => "bailment_bound",
+            Self::BailmentReleased => "bailment_released",
+            Self::FranchiseReplicated => "franchise_replicated",
         }
     }
 }
@@ -250,6 +274,8 @@ pub struct InMemoryEconomyStore {
     mission_settlements: BTreeMap<Hash256, MissionSettlement>,
     automated_settlement_events: BTreeMap<Hash256, AutomatedSettlementEvent>,
     economy_anchors: BTreeMap<Hash256, EconomyRecordAnchor>,
+    organisms: BTreeMap<Hash256, crate::root::OrganismHead>,
+    replications: BTreeMap<Hash256, Hash256>,
     active_policy: PricingPolicy,
     latest_receipt_hash: Hash256,
     latest_economy_anchor_hash: Hash256,
@@ -278,6 +304,8 @@ impl InMemoryEconomyStore {
             mission_settlements: BTreeMap::new(),
             automated_settlement_events: BTreeMap::new(),
             economy_anchors: BTreeMap::new(),
+            organisms: BTreeMap::new(),
+            replications: BTreeMap::new(),
             active_policy: PricingPolicy::zero_launch_default(),
             latest_receipt_hash: Hash256::ZERO,
             latest_economy_anchor_hash: Hash256::ZERO,
@@ -308,10 +336,11 @@ impl InMemoryEconomyStore {
         object_id: Hash256,
         object_hash: Hash256,
         created_at: exo_core::Timestamp,
+        previous_anchor_hash: Hash256,
     ) -> Result<EconomyRecordAnchor, EconomyError> {
         let anchor = EconomyRecordAnchor {
             anchor_hash: Hash256::ZERO,
-            previous_anchor_hash: self.latest_economy_anchor_hash,
+            previous_anchor_hash,
             object_kind,
             object_id,
             object_hash,
@@ -327,6 +356,61 @@ impl InMemoryEconomyStore {
         self.economy_anchors
             .insert(anchor.anchor_hash, anchor.clone());
         Ok(anchor)
+    }
+
+    /// Move one organism tip.
+    ///
+    /// This is the only write that creates a parent-linked organism chain.
+    /// Legacy `put_*` anchors remain a separate global index and do not move
+    /// an organism tip.
+    pub fn append_effect(
+        &mut self,
+        effect: crate::root::Effect,
+        actor_key: &exo_core::PublicKey,
+        activated_policy: Option<PricingPolicy>,
+    ) -> Result<EconomyRecordAnchor, EconomyError> {
+        let head = self.organisms.get(&effect.organism_id).cloned();
+        let parent_anchor = if effect.previous_tip == Hash256::ZERO {
+            None
+        } else if head.as_ref().is_some_and(|current| current.tip == effect.previous_tip) {
+            None
+        } else {
+            self.economy_anchors.get(&effect.previous_tip).cloned()
+        };
+        let replication_child = parent_anchor
+            .as_ref()
+            .and_then(|anchor| self.replications.get(&anchor.anchor_hash).copied());
+        let admission = crate::root::admit(
+            head.as_ref(),
+            &effect,
+            actor_key,
+            parent_anchor.as_ref(),
+            replication_child,
+            activated_policy,
+        )?;
+        let anchor = self.append_economy_anchor(
+            admission.object_kind,
+            admission.object_id,
+            admission.object_hash,
+            effect.created_at,
+            effect.previous_tip,
+        )?;
+        if let Some(child) = admission.binds_child {
+            self.replications.insert(anchor.anchor_hash, child);
+        }
+        if let Some(policy) = admission.activated_policy {
+            self.active_policy = policy;
+        }
+        let mut next = admission.head;
+        next.tip = anchor.anchor_hash;
+        self.organisms.insert(next.organism_id, next);
+        Ok(anchor)
+    }
+
+    /// Current head of an organism, if it has been opened.
+    #[must_use]
+    pub fn organism(&self, organism_id: &Hash256) -> Option<&crate::root::OrganismHead> {
+        self.organisms.get(organism_id)
     }
 }
 
@@ -355,11 +439,13 @@ macro_rules! impl_economy_object_store {
                     reason: format!("duplicate {} {}", $duplicate_label, object.$id_field),
                 });
             }
+            let previous_anchor_hash = self.latest_economy_anchor_hash;
             let anchor = self.append_economy_anchor(
                 EconomyObjectKind::$kind,
                 object.$id_field,
                 object.content_hash,
                 object.$created_field,
+                previous_anchor_hash,
             )?;
             self.$field.insert(object.$id_field, object);
             Ok(anchor)
@@ -602,8 +688,10 @@ impl EconomyStore for InMemoryEconomyStore {
 
     fn set_active_policy(&mut self, policy: PricingPolicy) -> Result<(), EconomyError> {
         policy.validate()?;
-        self.active_policy = policy;
-        Ok(())
+        Err(EconomyError::InvalidInput {
+            reason: "pricing policy changes only through an anchored PolicyActivated effect"
+                .into(),
+        })
     }
 
     fn latest_receipt_hash(&self) -> Hash256 {
@@ -779,12 +867,15 @@ mod tests {
     }
 
     #[test]
-    fn set_active_policy_persists_when_valid() {
+    fn set_active_policy_is_not_a_write() {
         let mut store = InMemoryEconomyStore::new();
         let mut policy = PricingPolicy::zero_launch_default();
         policy.version = "v2".into();
-        store.set_active_policy(policy.clone()).unwrap();
-        assert_eq!(store.get_active_policy().unwrap(), policy);
+        assert!(store.set_active_policy(policy).is_err());
+        assert_eq!(
+            store.get_active_policy().unwrap().version,
+            PricingPolicy::zero_launch_default().version
+        );
     }
 
     #[test]
@@ -1042,6 +1133,21 @@ mod tests {
             (
                 EconomyObjectKind::AutomatedSettlementEvent,
                 "automated_settlement_event",
+            ),
+            (EconomyObjectKind::OrganismOpened, "organism_opened"),
+            (EconomyObjectKind::BlueprintPublished, "blueprint_published"),
+            (EconomyObjectKind::PhaseTransition, "phase_transition"),
+            (EconomyObjectKind::AgentSeated, "agent_seated"),
+            (EconomyObjectKind::AgentReleased, "agent_released"),
+            (EconomyObjectKind::Heartbeat, "heartbeat"),
+            (EconomyObjectKind::CostRecorded, "cost_recorded"),
+            (EconomyObjectKind::GoalChanged, "goal_changed"),
+            (EconomyObjectKind::PolicyActivated, "policy_activated"),
+            (EconomyObjectKind::BailmentBound, "bailment_bound"),
+            (EconomyObjectKind::BailmentReleased, "bailment_released"),
+            (
+                EconomyObjectKind::FranchiseReplicated,
+                "franchise_replicated",
             ),
         ];
 

@@ -100,6 +100,7 @@ pub mod price;
 pub mod quote;
 pub mod receipt;
 pub mod revenue_share;
+pub mod root;
 pub mod ruleset;
 pub mod settlement;
 pub mod store;
@@ -144,6 +145,10 @@ pub use policy::{
 pub use price::{PriceBreakdown, PricingInputs, apply_bp, apply_multiplier, compute_breakdown};
 pub use quote::{ECONOMY_QUOTE_HASH_DOMAIN, SettlementQuote, quote};
 pub use receipt::{SETTLEMENT_RECEIPT_HASH_DOMAIN, SettlementReceipt};
+pub use root::{
+    Admission, Effect, EffectKind, OrganismHead, OrganismPhase, EFFECT_SIGNING_DOMAIN, admit,
+    sign_effect,
+};
 pub use revenue_share::{
     RevenueShareLine, RevenueShareTemplate, TemplateAllocation, distribute_revenue,
 };
@@ -185,6 +190,7 @@ pub const ECONOMY_DOMAINS: &[&str] = &[
     ECONOMY_QUOTE_HASH_DOMAIN,
     ECONOMY_RECORD_ANCHOR_HASH_DOMAIN,
     ECONOMY_POLICY_HASH_DOMAIN,
+    EFFECT_SIGNING_DOMAIN,
     HONOR_GOOD_RULESET_HASH_DOMAIN,
     LEGACY_RECEIPT_HASH_DOMAIN,
     MISSION_HASH_DOMAIN,
@@ -232,6 +238,7 @@ mod hygiene_tests {
             include_str!("quote.rs"),
             include_str!("receipt.rs"),
             include_str!("revenue_share.rs"),
+            include_str!("root.rs"),
             include_str!("ruleset.rs"),
             include_str!("settlement.rs"),
             include_str!("store.rs"),
@@ -271,6 +278,7 @@ mod hygiene_tests {
             include_str!("quote.rs"),
             include_str!("receipt.rs"),
             include_str!("revenue_share.rs"),
+            include_str!("root.rs"),
             include_str!("ruleset.rs"),
             include_str!("settlement.rs"),
             include_str!("store.rs"),

@@ -146,6 +146,27 @@ impl Newco {
         Ok(())
     }
 
+    /// Open a child whose DAG anchor is the parent's economy replication anchor.
+    ///
+    /// The child does not get a second receipt chain here. The anchor named by
+    /// `economy_anchor` is the genesis previous-hash, and only a parent already
+    /// in `Transition` may produce it.
+    pub fn replicate_child(&self, child: NewcoInput, economy_anchor: Hash256) -> Result<Newco> {
+        self.validate()?;
+        if self.phase != OperationalPhase::Transition || self.status != NewcoStatus::Transitioning
+        {
+            return Err(CatapultError::InvalidNewco {
+                reason: "replication requires Transition".into(),
+            });
+        }
+        if economy_anchor == Hash256::ZERO || child.dag_anchor != economy_anchor {
+            return Err(CatapultError::InvalidNewco {
+                reason: "child dag_anchor must be the parent replication anchor".into(),
+            });
+        }
+        Newco::new(child)
+    }
+
     /// Advance to the next operational phase.
     ///
     /// Validates both the phase transition and roster sufficiency.
@@ -559,6 +580,26 @@ mod tests {
         let n2 = n.clone();
         reg.register(n).unwrap();
         assert!(reg.register(n2).is_err());
+    }
+
+    #[test]
+    fn replicate_child_requires_transition_and_the_economy_anchor() {
+        let parent = make_newco();
+        let mut child_input = test_newco_input();
+        child_input.id = test_uuid(9);
+        child_input.dag_anchor = test_hash("replication");
+        assert!(parent
+            .replicate_child(child_input.clone(), test_hash("replication"))
+            .is_err());
+
+        let mut parent = parent;
+        parent.phase = OperationalPhase::Transition;
+        parent.status = NewcoStatus::Transitioning;
+        let child = parent
+            .replicate_child(child_input, test_hash("replication"))
+            .unwrap();
+        assert_eq!(child.dag_anchor, test_hash("replication"));
+        assert_eq!(child.phase, OperationalPhase::Assessment);
     }
 
     #[test]

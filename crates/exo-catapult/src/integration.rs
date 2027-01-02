@@ -14,11 +14,11 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Integration facade — connects Catapult to ExoChain subsystems.
+//! Roster projection.
 //!
-//! Provides helper functions for provisioning newco tenants, building
-//! ODA authority chains, creating franchise bailments, and generating
-//! agent DIDs in the `did:exo:catapult:` namespace.
+//! PACE continuity is derived from the ODA roster that is already seated.
+//! It does not create bailments, authority chains, or tenant records. Those
+//! are organism effects on the economy root.
 
 use exo_core::Did;
 use uuid::Uuid;

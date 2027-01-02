@@ -34,10 +34,6 @@ workspace = true
 
 [dependencies]
 exo-core = { package = "exochain-core", path = "../exo-core", version = "=0.4.0" }
-exo-identity = { package = "exochain-identity", path = "../exo-identity", version = "=0.4.0" }
-exo-consent = { package = "exochain-consent", path = "../exo-consent", version = "=0.4.0" }
-exo-authority = { package = "exochain-authority", path = "../exo-authority", version = "=0.4.0" }
-exo-escalation = { package = "exochain-escalation", path = "../exo-escalation", version = "=0.4.0" }
 ciborium = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
@@ -45,6 +41,3 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
-
-[package.metadata.cargo-machete]
-ignored = ["exo-identity", "exo-consent", "exo-authority", "exo-escalation"]

@@ -184,6 +184,13 @@ where
     T: Send + 'static,
     F: FnOnce(&mut InMemoryEconomyStore) -> ApiResult<T> + Send + 'static,
 {
+    if state.durable_store.is_some() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "fee pipe refused: quote, settle, receipt, and policy are not a second store"
+                .into(),
+        ));
+    }
     tokio::task::spawn_blocking(move || {
         let mut guard = state.store.lock().map_err(|_| {
             (
@@ -1253,6 +1260,52 @@ async fn handle_get_automated_settlement_event(
     Ok(Json(object))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AppendRequest {
+    pub effect: exo_economy::Effect,
+    pub actor_public_key_hex: String,
+}
+
+async fn handle_append(
+    State(state): State<Arc<EconomyApiState>>,
+    Json(payload): Json<AppendRequest>,
+) -> ApiResult<Json<EconomyRecordAnchor>> {
+    if state.durable_store.is_some() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "organism append is refused while a durable backend still forges a global previous hash"
+                .into(),
+        ));
+    }
+    let actor_key = parse_public_key(&payload.actor_public_key_hex)?;
+    let effect = payload.effect;
+    let anchor = with_store_blocking(state, move |store| {
+        store
+            .append_effect(effect, &actor_key, None)
+            .map_err(map_economy_error)
+    })
+    .await?;
+    Ok(Json(anchor))
+}
+
+fn parse_public_key(raw: &str) -> ApiResult<exo_core::PublicKey> {
+    let bytes = hex::decode(raw).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            "actor_public_key_hex must be lowercase hex".into(),
+        )
+    })?;
+    if bytes.len() != 32 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "actor_public_key_hex must be 32 bytes".into(),
+        ));
+    }
+    let mut buf = [0u8; 32];
+    buf.copy_from_slice(&bytes);
+    Ok(exo_core::PublicKey::from_bytes(buf))
+}
+
 // ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
@@ -1261,6 +1314,7 @@ pub fn economy_router(state: Arc<EconomyApiState>) -> Router {
     Router::new()
         .route("/api/v1/economy/quote", post(handle_quote))
         .route("/api/v1/economy/settle", post(handle_settle))
+        .route("/api/v1/economy/append", post(handle_append))
         .route("/api/v1/economy/receipts/:id", get(handle_get_receipt))
         .route("/api/v1/economy/policy/active", get(handle_active_policy))
         .route(
