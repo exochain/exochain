@@ -146,8 +146,9 @@ pub use price::{PriceBreakdown, PricingInputs, apply_bp, apply_multiplier, compu
 pub use quote::{ECONOMY_QUOTE_HASH_DOMAIN, SettlementQuote, quote};
 pub use receipt::{SETTLEMENT_RECEIPT_HASH_DOMAIN, SettlementReceipt};
 pub use root::{
-    Admission, Effect, EffectKind, OrganismHead, OrganismPhase, EFFECT_SIGNING_DOMAIN, admit,
-    sign_effect,
+    Admission, Effect, EffectKind, OrganismHead, OrganismPhase,
+    CONSENT_BAILMENT_COMMITMENT_DOMAIN, EFFECT_SIGNING_DOMAIN, admit, consent_bailment_commitment,
+    fold_u64, sign_effect,
 };
 pub use revenue_share::{
     RevenueShareLine, RevenueShareTemplate, TemplateAllocation, distribute_revenue,
@@ -191,6 +192,7 @@ pub const ECONOMY_DOMAINS: &[&str] = &[
     ECONOMY_RECORD_ANCHOR_HASH_DOMAIN,
     ECONOMY_POLICY_HASH_DOMAIN,
     EFFECT_SIGNING_DOMAIN,
+    CONSENT_BAILMENT_COMMITMENT_DOMAIN,
     HONOR_GOOD_RULESET_HASH_DOMAIN,
     LEGACY_RECEIPT_HASH_DOMAIN,
     MISSION_HASH_DOMAIN,

@@ -1459,19 +1459,6 @@ impl SqliteDagStore {
         Ok(())
     }
 
-    fn latest_economy_anchor_hash_tx(tx: &rusqlite::Transaction<'_>) -> DagResult<Hash256> {
-        let result: Result<Vec<u8>, rusqlite::Error> = tx.query_row(
-            "SELECT value FROM economy_meta WHERE key = 'latest_anchor_hash'",
-            [],
-            |row| row.get(0),
-        );
-        match result {
-            Ok(bytes) => decode_hash_bytes(&bytes, "economy_meta.latest_anchor_hash"),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(Hash256::ZERO),
-            Err(e) => Err(store_err(format!("economy_meta.latest_anchor_hash: {e}"))),
-        }
-    }
-
     /// Return the latest deterministic HonorGood/economy object anchor hash.
     pub fn latest_economy_anchor_hash_sync(&self) -> DagResult<Hash256> {
         if let Some(store) = self.dagdb() {
@@ -1492,7 +1479,8 @@ impl SqliteDagStore {
         }
     }
 
-    /// Persist one canonical economy object and append its hash-linked anchor.
+    /// Index one economy object body. This does not append an anchor and does
+    /// not move a tip. Organism growth goes through [`Self::insert_admitted_anchor_sync`].
     pub fn put_economy_object_sync<T: Serialize>(
         &mut self,
         object_kind: EconomyObjectKind,
@@ -1500,7 +1488,7 @@ impl SqliteDagStore {
         content_hash: &Hash256,
         created_at: Timestamp,
         object: &T,
-    ) -> DagResult<EconomyRecordAnchor> {
+    ) -> DagResult<()> {
         if let Some(store) = self.dagdb() {
             let store = store.clone();
             let object_id = *object_id;
@@ -1508,7 +1496,7 @@ impl SqliteDagStore {
             let object_cbor = encode_cbor(object, "dagdb_node_economy_objects.cbor_data")?;
             return block_on_dagdb(async move {
                 store
-                    .put_economy_object_sync_async(
+                    .index_economy_object_body_sync_async(
                         object_kind,
                         object_id,
                         content_hash,
@@ -1530,18 +1518,6 @@ impl SqliteDagStore {
 
         let object_cbor = encode_cbor(object, "economy_objects.cbor_data")?;
         let tx = self.sqlite_conn_mut()?.transaction().map_err(store_err)?;
-        let previous_anchor_hash = Self::latest_economy_anchor_hash_tx(&tx)?;
-        let anchor = EconomyRecordAnchor {
-            anchor_hash: Hash256::ZERO,
-            previous_anchor_hash,
-            object_kind,
-            object_id: *object_id,
-            object_hash: *content_hash,
-            created_at,
-        }
-        .anchor()
-        .map_err(store_err)?;
-        let anchor_cbor = encode_cbor(&anchor, "economy_anchors.cbor_data")?;
         let created_physical_ms =
             sqlite_u64_to_i64(created_at.physical_ms, "economy.created_physical_ms")?;
         let created_logical =
@@ -1562,7 +1538,50 @@ impl SqliteDagStore {
             ],
         )
         .map_err(|e| store_err(format!("insert economy object: {e}")))?;
+        tx.commit().map_err(store_err)?;
+        Ok(())
+    }
 
+    /// Store an anchor the organism admission already linked.
+    ///
+    /// The previous hash is the one on `anchor`. It is checked, not replaced,
+    /// and `latest_anchor_hash` is not written.
+    pub fn insert_admitted_anchor_sync(
+        &mut self,
+        anchor: &EconomyRecordAnchor,
+        head: &exo_economy::OrganismHead,
+        binds_child: Option<Hash256>,
+    ) -> DagResult<()> {
+        if let Some(store) = self.dagdb() {
+            let store = store.clone();
+            let anchor = anchor.clone();
+            let head = head.clone();
+            return block_on_dagdb(async move {
+                store
+                    .insert_admitted_anchor_sync_async(anchor, head, binds_child)
+                    .await
+            });
+        }
+        let recomputed = anchor
+            .recompute_anchor_hash()
+            .map_err(|err| store_err(err.to_string()))?;
+        if anchor.anchor_hash != recomputed {
+            return Err(store_err(
+                "admitted anchor hash does not match its previous link",
+            ));
+        }
+        anchor
+            .validate()
+            .map_err(|err| store_err(err.to_string()))?;
+        let anchor_cbor = encode_cbor(anchor, "economy_anchors.cbor_data")?;
+        let head_cbor = encode_cbor(head, "economy_meta.organism")?;
+        let created_physical_ms =
+            sqlite_u64_to_i64(anchor.created_at.physical_ms, "economy.created_physical_ms")?;
+        let created_logical = sqlite_u64_to_i64(
+            u64::from(anchor.created_at.logical),
+            "economy.created_logical",
+        )?;
+        let tx = self.sqlite_conn_mut()?.transaction().map_err(store_err)?;
         tx.execute(
             "INSERT INTO economy_anchors (
                 anchor_hash, previous_anchor_hash, object_kind, object_id,
@@ -1571,24 +1590,88 @@ impl SqliteDagStore {
             params![
                 anchor.anchor_hash.0.as_slice(),
                 anchor.previous_anchor_hash.0.as_slice(),
-                object_kind.label(),
-                object_id.0.as_slice(),
-                content_hash.0.as_slice(),
+                anchor.object_kind.label(),
+                anchor.object_id.0.as_slice(),
+                anchor.object_hash.0.as_slice(),
                 created_physical_ms,
                 created_logical,
                 anchor_cbor
             ],
         )
-        .map_err(|e| store_err(format!("insert economy anchor: {e}")))?;
-
+        .map_err(|e| store_err(format!("insert admitted economy anchor: {e}")))?;
         tx.execute(
-            "INSERT OR REPLACE INTO economy_meta (key, value)
-             VALUES ('latest_anchor_hash', ?1)",
-            params![anchor.anchor_hash.0.as_slice()],
+            "INSERT OR REPLACE INTO economy_meta (key, value) VALUES (?1, ?2)",
+            params![format!("organism:{}", head.organism_id), head_cbor],
         )
         .map_err(store_err)?;
+        if let Some(child) = binds_child {
+            tx.execute(
+                "INSERT OR REPLACE INTO economy_meta (key, value) VALUES (?1, ?2)",
+                params![
+                    format!("replication:{}", anchor.anchor_hash),
+                    child.0.as_slice()
+                ],
+            )
+            .map_err(store_err)?;
+        }
         tx.commit().map_err(store_err)?;
-        Ok(anchor)
+        Ok(())
+    }
+
+    /// Load an organism head previously written by admission.
+    pub fn load_organism_head_sync(
+        &self,
+        organism_id: &Hash256,
+    ) -> DagResult<Option<exo_economy::OrganismHead>> {
+        if let Some(store) = self.dagdb() {
+            let store = store.clone();
+            let organism_id = *organism_id;
+            return block_on_dagdb(async move {
+                store.load_organism_head_sync_async(organism_id).await
+            });
+        }
+        self.load_meta_cbor(&format!("organism:{organism_id}"))
+    }
+
+    /// Load the child organism a replication anchor names.
+    pub fn load_replication_child_sync(
+        &self,
+        anchor_hash: &Hash256,
+    ) -> DagResult<Option<Hash256>> {
+        if let Some(store) = self.dagdb() {
+            let store = store.clone();
+            let anchor_hash = *anchor_hash;
+            return block_on_dagdb(async move {
+                store.load_replication_child_sync_async(anchor_hash).await
+            });
+        }
+        let key = format!("replication:{anchor_hash}");
+        let result: Result<Vec<u8>, rusqlite::Error> = self.sqlite_conn()?.query_row(
+            "SELECT value FROM economy_meta WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        );
+        match result {
+            Ok(bytes) => Ok(Some(decode_hash_bytes(
+                &bytes,
+                "economy_meta.replication",
+            )?)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(store_err(format!("economy_meta.replication: {e}"))),
+        }
+    }
+
+    fn load_meta_cbor<T: DeserializeOwned>(&self, key: &str) -> DagResult<Option<T>> {
+        let result: Result<Vec<u8>, rusqlite::Error> = self.sqlite_conn()?.query_row(
+            "SELECT value FROM economy_meta WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        );
+        match result {
+            Ok(bytes) => Ok(Some(decode_cbor(&bytes, "economy_meta")?)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(store_err(format!("economy_meta: {e}"))),
+        }
     }
 
     /// Load one persisted economy object by kind and canonical object id.
@@ -1757,10 +1840,10 @@ mod tests {
     }
 
     #[test]
-    fn economy_object_persistence_round_trips_and_hash_links_anchors() {
+    fn economy_object_persistence_indexes_without_forging_an_anchor_chain() {
         let mut store = temp_store();
         let mission = apex_velocity_catalyst_client_services_mission(Some(1_000_000)).unwrap();
-        let mission_anchor = store
+        store
             .put_economy_object_sync(
                 EconomyObjectKind::Mission,
                 &mission.mission_id,
@@ -1771,7 +1854,7 @@ mod tests {
             .unwrap();
 
         let legacy = archon_exoforge_legacy_receipt().unwrap();
-        let legacy_anchor = store
+        store
             .put_economy_object_sync(
                 EconomyObjectKind::LegacyReceipt,
                 &legacy.legacy_receipt_id,
@@ -1792,20 +1875,74 @@ mod tests {
 
         assert_eq!(loaded_mission, mission);
         assert_eq!(loaded_legacy, legacy);
-        assert_eq!(mission_anchor.previous_anchor_hash, Hash256::ZERO);
-        assert_eq!(
-            legacy_anchor.previous_anchor_hash,
-            mission_anchor.anchor_hash
-        );
         assert_eq!(
             store.latest_economy_anchor_hash_sync().unwrap(),
-            legacy_anchor.anchor_hash
+            Hash256::ZERO
         );
+        let anchor_count: i64 = store
+            .sqlite_conn()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM economy_anchors", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(anchor_count, 0);
+    }
+
+    #[test]
+    fn admitted_anchor_keeps_the_previous_hash_it_was_born_with() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use exo_core::types::Timestamp;
+        use exo_economy::{OrganismHead, OrganismPhase};
+
+        let mut store = temp_store();
+        let previous = Hash256::from_bytes([0xAB; 32]);
+        let anchor = EconomyRecordAnchor {
+            anchor_hash: Hash256::ZERO,
+            previous_anchor_hash: previous,
+            object_kind: EconomyObjectKind::Heartbeat,
+            object_id: Hash256::from_bytes([0x11; 32]),
+            object_hash: Hash256::from_bytes([0x22; 32]),
+            created_at: Timestamp::new(9_000, 0),
+        }
+        .anchor()
+        .unwrap();
+        let child = Hash256::from_bytes([0xCD; 32]);
+        let organism_id = Hash256::from_bytes([0x44; 32]);
+        let head = OrganismHead {
+            organism_id,
+            tip: anchor.anchor_hash,
+            tip_time: Timestamp::new(9_000, 0),
+            phase: OrganismPhase::Execution,
+            authority_root: Did::new("did:exo:root").unwrap(),
+            constitution_hash: organism_id,
+            parent_anchor: Hash256::ZERO,
+            roster: BTreeMap::new(),
+            bailment_active: false,
+            bailment_hash: Hash256::ZERO,
+            spent_cents: 40,
+            open_goals: BTreeSet::new(),
+            heartbeats: BTreeMap::new(),
+        };
+        store
+            .insert_admitted_anchor_sync(&anchor, &head, Some(child))
+            .unwrap();
+
+        let loaded = store
+            .get_economy_anchor_sync(&anchor.anchor_hash)
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.previous_anchor_hash, previous);
+        assert_ne!(loaded.previous_anchor_hash, anchor.anchor_hash);
         assert_eq!(
-            store
-                .get_economy_anchor_sync(&legacy_anchor.anchor_hash)
-                .unwrap(),
-            Some(legacy_anchor)
+            store.latest_economy_anchor_hash_sync().unwrap(),
+            Hash256::ZERO
+        );
+        let loaded_head = store.load_organism_head_sync(&organism_id).unwrap().unwrap();
+        assert_eq!(loaded_head.spent_cents, 40);
+        assert_eq!(loaded_head.tip, anchor.anchor_hash);
+        assert_eq!(
+            store.load_replication_child_sync(&anchor.anchor_hash).unwrap(),
+            Some(child)
         );
     }
 

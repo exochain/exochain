@@ -16,6 +16,8 @@
 
 //! Catapult agent definitions and roster management.
 
+use std::collections::BTreeMap;
+
 use exo_core::{DeterministicMap, Did, Timestamp};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -222,6 +224,16 @@ impl AgentRoster {
         self.agents.iter()
     }
 
+    /// How many local agents the organism tip also names for that slot.
+    ///
+    /// A hire the tip does not name is not seated authority.
+    #[must_use]
+    pub fn agreed_with_organism(&self, organism_roster: &BTreeMap<String, Did>) -> usize {
+        self.iter()
+            .filter(|(slot, agent)| organism_roster.get(slot.slug()) == Some(&agent.did))
+            .count()
+    }
+
     /// Validate every roster entry and the map key-to-slot invariant.
     ///
     /// # Errors
@@ -303,6 +315,22 @@ mod tests {
             hired_by: test_did("hr"),
             commandbase_profile: None,
         }
+    }
+
+    #[test]
+    fn roster_agreement_follows_the_organism_tip() {
+        use std::collections::BTreeMap;
+
+        let mut roster = AgentRoster::new();
+        let agent = make_agent(OdaSlot::DeepResearcher, "dr1");
+        let did = agent.did.clone();
+        roster.fill_slot(agent).unwrap();
+        let mut tip = BTreeMap::new();
+        assert_eq!(roster.agreed_with_organism(&tip), 0);
+        tip.insert(OdaSlot::DeepResearcher.slug().to_string(), did);
+        assert_eq!(roster.agreed_with_organism(&tip), 1);
+        tip.insert(OdaSlot::DeepResearcher.slug().to_string(), test_did("other"));
+        assert_eq!(roster.agreed_with_organism(&tip), 0);
     }
 
     #[test]

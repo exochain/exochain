@@ -163,12 +163,12 @@ pub trait EconomyStore {
     fn get_quote(&self, quote_hash: &Hash256) -> Result<Option<SettlementQuote>, EconomyError>;
     fn put_receipt(&mut self, receipt: SettlementReceipt) -> Result<(), EconomyError>;
     fn get_receipt(&self, id: &str) -> Result<Option<SettlementReceipt>, EconomyError>;
-    fn put_mission(&mut self, mission: Mission) -> Result<EconomyRecordAnchor, EconomyError>;
+    fn put_mission(&mut self, mission: Mission) -> Result<(), EconomyError>;
     fn get_mission(&self, id: &Hash256) -> Result<Option<Mission>, EconomyError>;
     fn put_contribution_receipt(
         &mut self,
         receipt: ContributionReceipt,
-    ) -> Result<EconomyRecordAnchor, EconomyError>;
+    ) -> Result<(), EconomyError>;
     fn get_contribution_receipt(
         &self,
         id: &Hash256,
@@ -176,17 +176,17 @@ pub trait EconomyStore {
     fn put_legacy_receipt(
         &mut self,
         receipt: LegacyReceipt,
-    ) -> Result<EconomyRecordAnchor, EconomyError>;
+    ) -> Result<(), EconomyError>;
     fn get_legacy_receipt(&self, id: &Hash256) -> Result<Option<LegacyReceipt>, EconomyError>;
     fn put_ruleset(
         &mut self,
         ruleset: HonorGoodRuleset,
-    ) -> Result<EconomyRecordAnchor, EconomyError>;
+    ) -> Result<(), EconomyError>;
     fn get_ruleset(&self, id: &Hash256) -> Result<Option<HonorGoodRuleset>, EconomyError>;
     fn put_value_contribution_node(
         &mut self,
         node: ValueContributionNode,
-    ) -> Result<EconomyRecordAnchor, EconomyError>;
+    ) -> Result<(), EconomyError>;
     fn get_value_contribution_node(
         &self,
         id: &Hash256,
@@ -194,7 +194,7 @@ pub trait EconomyStore {
     fn put_contribution_offer(
         &mut self,
         offer: ContributionOffer,
-    ) -> Result<EconomyRecordAnchor, EconomyError>;
+    ) -> Result<(), EconomyError>;
     fn get_contribution_offer(
         &self,
         id: &Hash256,
@@ -202,7 +202,7 @@ pub trait EconomyStore {
     fn put_contribution_acceptance(
         &mut self,
         acceptance: ContributionAcceptance,
-    ) -> Result<EconomyRecordAnchor, EconomyError>;
+    ) -> Result<(), EconomyError>;
     fn get_contribution_acceptance(
         &self,
         id: &Hash256,
@@ -210,26 +210,26 @@ pub trait EconomyStore {
     fn put_bailment_terms(
         &mut self,
         terms: BailmentTerms,
-    ) -> Result<EconomyRecordAnchor, EconomyError>;
+    ) -> Result<(), EconomyError>;
     fn get_bailment_terms(&self, id: &Hash256) -> Result<Option<BailmentTerms>, EconomyError>;
     fn put_bailment_wrapper(
         &mut self,
         wrapper: BailmentWrapper,
-    ) -> Result<EconomyRecordAnchor, EconomyError>;
+    ) -> Result<(), EconomyError>;
     fn get_bailment_wrapper(&self, id: &Hash256) -> Result<Option<BailmentWrapper>, EconomyError>;
     fn put_adoption_event(
         &mut self,
         event: AdoptionEvent,
-    ) -> Result<EconomyRecordAnchor, EconomyError>;
+    ) -> Result<(), EconomyError>;
     fn get_adoption_event(&self, id: &Hash256) -> Result<Option<AdoptionEvent>, EconomyError>;
-    fn put_use_event(&mut self, event: UseEvent) -> Result<EconomyRecordAnchor, EconomyError>;
+    fn put_use_event(&mut self, event: UseEvent) -> Result<(), EconomyError>;
     fn get_use_event(&self, id: &Hash256) -> Result<Option<UseEvent>, EconomyError>;
-    fn put_value_event(&mut self, event: ValueEvent) -> Result<EconomyRecordAnchor, EconomyError>;
+    fn put_value_event(&mut self, event: ValueEvent) -> Result<(), EconomyError>;
     fn get_value_event(&self, id: &Hash256) -> Result<Option<ValueEvent>, EconomyError>;
     fn put_mission_settlement(
         &mut self,
         settlement: MissionSettlement,
-    ) -> Result<EconomyRecordAnchor, EconomyError>;
+    ) -> Result<(), EconomyError>;
     fn get_mission_settlement(
         &self,
         id: &Hash256,
@@ -237,7 +237,7 @@ pub trait EconomyStore {
     fn put_automated_settlement_event(
         &mut self,
         event: AutomatedSettlementEvent,
-    ) -> Result<EconomyRecordAnchor, EconomyError>;
+    ) -> Result<(), EconomyError>;
     fn get_automated_settlement_event(
         &self,
         id: &Hash256,
@@ -352,7 +352,6 @@ impl InMemoryEconomyStore {
                 reason: format!("duplicate economy anchor {}", anchor.anchor_hash),
             });
         }
-        self.latest_economy_anchor_hash = anchor.anchor_hash;
         self.economy_anchors
             .insert(anchor.anchor_hash, anchor.clone());
         Ok(anchor)
@@ -360,19 +359,24 @@ impl InMemoryEconomyStore {
 
     /// Move one organism tip.
     ///
-    /// This is the only write that creates a parent-linked organism chain.
-    /// Legacy `put_*` anchors remain a separate global index and do not move
-    /// an organism tip.
+    /// Indexing a body with `put_*` does not move a tip. This is the only
+    /// append. `consent_bailment` is required for `BailmentBound` and must
+    /// be an accepted, unexpired `exo-consent` bailment whose commitment
+    /// matches `effect.bailment_hash`.
     pub fn append_effect(
         &mut self,
         effect: crate::root::Effect,
         actor_key: &exo_core::PublicKey,
         activated_policy: Option<PricingPolicy>,
+        consent_bailment: Option<&exo_consent::Bailment>,
     ) -> Result<EconomyRecordAnchor, EconomyError> {
         let head = self.organisms.get(&effect.organism_id).cloned();
         let parent_anchor = if effect.previous_tip == Hash256::ZERO {
             None
-        } else if head.as_ref().is_some_and(|current| current.tip == effect.previous_tip) {
+        } else if head
+            .as_ref()
+            .is_some_and(|current| current.tip == effect.previous_tip)
+        {
             None
         } else {
             self.economy_anchors.get(&effect.previous_tip).cloned()
@@ -387,6 +391,7 @@ impl InMemoryEconomyStore {
             parent_anchor.as_ref(),
             replication_child,
             activated_policy,
+            consent_bailment,
         )?;
         let anchor = self.append_economy_anchor(
             admission.object_kind,
@@ -405,6 +410,40 @@ impl InMemoryEconomyStore {
         next.tip = anchor.anchor_hash;
         self.organisms.insert(next.organism_id, next);
         Ok(anchor)
+    }
+
+    /// Install a head loaded from a durable backend before admission.
+    ///
+    /// Refuses to overwrite a head already in memory.
+    pub fn restore_organism(
+        &mut self,
+        head: crate::root::OrganismHead,
+    ) -> Result<(), EconomyError> {
+        if self.organisms.contains_key(&head.organism_id) {
+            return Err(EconomyError::InvalidInput {
+                reason: "organism head is already in memory".into(),
+            });
+        }
+        self.organisms.insert(head.organism_id, head);
+        Ok(())
+    }
+
+    /// Remember an anchor that was admitted earlier and reloaded.
+    pub fn remember_anchor(&mut self, anchor: EconomyRecordAnchor) -> Result<(), EconomyError> {
+        anchor.validate()?;
+        let recomputed = anchor.recompute_anchor_hash()?;
+        if anchor.anchor_hash != recomputed {
+            return Err(EconomyError::HashMismatch {
+                field: "economy_anchor.anchor_hash",
+            });
+        }
+        self.economy_anchors.insert(anchor.anchor_hash, anchor);
+        Ok(())
+    }
+
+    /// Remember which child a replication anchor names.
+    pub fn remember_replication(&mut self, anchor_hash: Hash256, child_organism_id: Hash256) {
+        self.replications.insert(anchor_hash, child_organism_id);
     }
 
     /// Current head of an organism, if it has been opened.
@@ -426,7 +465,7 @@ macro_rules! impl_economy_object_store {
         $duplicate_label:literal,
         $hash_field_label:literal
     ) => {
-        fn $put(&mut self, object: $ty) -> Result<EconomyRecordAnchor, EconomyError> {
+        fn $put(&mut self, object: $ty) -> Result<(), EconomyError> {
             object.validate()?;
             let recomputed = object.recompute_content_hash()?;
             if object.$id_field != recomputed || object.content_hash != recomputed {
@@ -439,16 +478,8 @@ macro_rules! impl_economy_object_store {
                     reason: format!("duplicate {} {}", $duplicate_label, object.$id_field),
                 });
             }
-            let previous_anchor_hash = self.latest_economy_anchor_hash;
-            let anchor = self.append_economy_anchor(
-                EconomyObjectKind::$kind,
-                object.$id_field,
-                object.content_hash,
-                object.$created_field,
-                previous_anchor_hash,
-            )?;
             self.$field.insert(object.$id_field, object);
-            Ok(anchor)
+            Ok(())
         }
 
         fn $get(&self, id: &Hash256) -> Result<Option<$ty>, EconomyError> {
@@ -938,24 +969,17 @@ mod tests {
     }
 
     #[test]
-    fn put_mission_records_hash_linked_anchor_and_gets_by_id() {
+    fn put_mission_indexes_without_moving_a_tip() {
         let mut store = InMemoryEconomyStore::new();
         let mission = sample_mission().anchor().unwrap();
-        let anchor = store.put_mission(mission.clone()).unwrap();
+        store.put_mission(mission.clone()).unwrap();
 
-        assert_eq!(anchor.object_kind, EconomyObjectKind::Mission);
-        assert_eq!(anchor.object_id, mission.mission_id);
-        assert_eq!(anchor.object_hash, mission.content_hash);
-        assert_eq!(anchor.previous_anchor_hash, Hash256::ZERO);
-        assert_eq!(store.latest_economy_anchor_hash(), anchor.anchor_hash);
-        assert_eq!(store.economy_anchor_count(), 1);
+        assert_eq!(store.economy_anchor_count(), 0);
+        assert_eq!(store.latest_economy_anchor_hash(), Hash256::ZERO);
+        assert!(store.organism(&mission.mission_id).is_none());
         assert_eq!(
             store.get_mission(&mission.mission_id).unwrap(),
             Some(mission)
-        );
-        assert_eq!(
-            store.get_economy_anchor(&anchor.anchor_hash).unwrap(),
-            Some(anchor)
         );
     }
 
@@ -975,43 +999,41 @@ mod tests {
     }
 
     #[test]
-    fn put_core_honorgood_objects_appends_deterministic_anchor_chain() {
+    fn put_core_honorgood_objects_index_without_a_second_chain() {
         let mut store = InMemoryEconomyStore::new();
 
-        let mission_anchor = store
+        store
             .put_mission(sample_mission().anchor().unwrap())
             .unwrap();
-        let receipt_anchor = store
+        store
             .put_contribution_receipt(sample_contribution_receipt().anchor().unwrap())
             .unwrap();
-        let legacy_anchor = store
+        store
             .put_legacy_receipt(sample_legacy_receipt().anchor().unwrap())
             .unwrap();
-        let ruleset_anchor = store
-            .put_ruleset(sample_ruleset().anchor().unwrap())
-            .unwrap();
-        let node_anchor = store
+        store.put_ruleset(sample_ruleset().anchor().unwrap()).unwrap();
+        store
             .put_value_contribution_node(sample_node().anchor().unwrap())
             .unwrap();
-        let terms_anchor = store
+        store
             .put_bailment_terms(sample_terms().anchor().unwrap())
             .unwrap();
-        let offer_anchor = store
+        store
             .put_contribution_offer(sample_offer().anchor().unwrap())
             .unwrap();
-        let acceptance_anchor = store
+        store
             .put_contribution_acceptance(sample_acceptance().anchor().unwrap())
             .unwrap();
-        let wrapper_anchor = store
+        store
             .put_bailment_wrapper(sample_wrapper().anchor().unwrap())
             .unwrap();
-        let adoption_anchor = store
+        store
             .put_adoption_event(sample_adoption().anchor().unwrap())
             .unwrap();
-        let use_anchor = store
+        store
             .put_use_event(sample_use_event().anchor().unwrap())
             .unwrap();
-        let value_anchor = store
+        store
             .put_value_event(sample_value_event().anchor().unwrap())
             .unwrap();
         let mission_settlement = MissionSettlement::from_ruleset(
@@ -1024,51 +1046,13 @@ mod tests {
             ts(9_100),
         )
         .unwrap();
-        let mission_settlement_anchor = store
-            .put_mission_settlement(mission_settlement.clone())
-            .unwrap();
-        let automated_anchor = store
+        store.put_mission_settlement(mission_settlement.clone()).unwrap();
+        store
             .put_automated_settlement_event(sample_automated_settlement_event())
             .unwrap();
 
-        assert_eq!(
-            receipt_anchor.previous_anchor_hash,
-            mission_anchor.anchor_hash
-        );
-        assert_eq!(
-            legacy_anchor.previous_anchor_hash,
-            receipt_anchor.anchor_hash
-        );
-        assert_eq!(
-            ruleset_anchor.previous_anchor_hash,
-            legacy_anchor.anchor_hash
-        );
-        assert_eq!(node_anchor.previous_anchor_hash, ruleset_anchor.anchor_hash);
-        assert_eq!(terms_anchor.previous_anchor_hash, node_anchor.anchor_hash);
-        assert_eq!(offer_anchor.previous_anchor_hash, terms_anchor.anchor_hash);
-        assert_eq!(
-            acceptance_anchor.previous_anchor_hash,
-            offer_anchor.anchor_hash
-        );
-        assert_eq!(
-            wrapper_anchor.previous_anchor_hash,
-            acceptance_anchor.anchor_hash
-        );
-        assert_eq!(
-            adoption_anchor.previous_anchor_hash,
-            wrapper_anchor.anchor_hash
-        );
-        assert_eq!(use_anchor.previous_anchor_hash, adoption_anchor.anchor_hash);
-        assert_eq!(value_anchor.previous_anchor_hash, use_anchor.anchor_hash);
-        assert_eq!(
-            mission_settlement_anchor.previous_anchor_hash,
-            value_anchor.anchor_hash
-        );
-        assert_eq!(
-            automated_anchor.previous_anchor_hash,
-            mission_settlement_anchor.anchor_hash
-        );
-        assert_eq!(store.economy_anchor_count(), 14);
+        assert_eq!(store.economy_anchor_count(), 0);
+        assert_eq!(store.latest_economy_anchor_hash(), Hash256::ZERO);
         assert_eq!(
             store
                 .get_mission_settlement(&mission_settlement.settlement_id)
@@ -1081,8 +1065,8 @@ mod tests {
     fn seed_legacy_receipt_can_be_stored_but_remains_non_ratified() {
         let mut store = InMemoryEconomyStore::new();
         let seed = archon_exoforge_legacy_receipt().unwrap();
-        let anchor = store.put_legacy_receipt(seed.clone()).unwrap();
-        assert_eq!(anchor.object_kind, EconomyObjectKind::LegacyReceipt);
+        store.put_legacy_receipt(seed.clone()).unwrap();
+        assert_eq!(store.economy_anchor_count(), 0);
         assert_ne!(
             seed.status,
             crate::legacy::LegacyReceiptStatus::Ratified,

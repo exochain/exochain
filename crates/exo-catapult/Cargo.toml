@@ -34,6 +34,7 @@ workspace = true
 
 [dependencies]
 exo-core = { package = "exochain-core", path = "../exo-core", version = "=0.4.0" }
+exo-economy = { package = "exochain-economy", path = "../exo-economy", version = "=0.4.0" }
 ciborium = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

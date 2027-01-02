@@ -184,16 +184,18 @@ pub struct HealthSummary {
 
 /// Compute a health summary for a newco.
 #[must_use]
-pub fn health_summary(newco: &Newco, heartbeat_alerts: usize) -> HealthSummary {
+pub fn health_summary(
+    newco: &Newco,
+    organism_spent: u64,
+    heartbeat_alerts: usize,
+) -> HealthSummary {
     HealthSummary {
         newco_id: newco.id,
         phase: newco.phase,
         status: newco.status,
         roster_filled: newco.roster.filled_count(),
         roster_active: newco.roster.active_count(),
-        budget_verdict: newco
-            .budget
-            .check_enforcement(&crate::budget::BudgetScope::Company),
+        budget_verdict: newco.budget.check_organism_spent(organism_spent),
         goal_alignment_bps: newco.goals.alignment_score(),
         heartbeat_alerts,
     }
@@ -404,7 +406,7 @@ mod tests {
     #[test]
     fn health_summary_basic() {
         let newco = make_newco();
-        let summary = health_summary(&newco, 0);
+        let summary = health_summary(&newco, 0, 0);
         assert_eq!(summary.roster_filled, 0);
         assert_eq!(summary.heartbeat_alerts, 0);
     }

@@ -125,7 +125,6 @@ pub struct PolicyResponse {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EconomyObjectResponse<T> {
     pub object: T,
-    pub anchor: EconomyRecordAnchor,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -218,12 +217,10 @@ async fn persist_economy_object<T, F>(
     created_at: Timestamp,
     object: T,
     put_memory: F,
-) -> ApiResult<EconomyRecordAnchor>
+) -> ApiResult<()>
 where
     T: Clone + Serialize + Send + 'static,
-    F: FnOnce(&mut InMemoryEconomyStore, T) -> Result<EconomyRecordAnchor, EconomyError>
-        + Send
-        + 'static,
+    F: FnOnce(&mut InMemoryEconomyStore, T) -> Result<(), EconomyError> + Send + 'static,
 {
     tokio::task::spawn_blocking(move || {
         if let Some(durable_store) = &state.durable_store {
@@ -539,7 +536,7 @@ macro_rules! simple_post_get_handlers {
             Json(payload): Json<$ty>,
         ) -> ApiResult<Json<EconomyObjectResponse<$ty>>> {
             let object = payload.anchor().map_err(map_economy_error)?;
-            let anchor = persist_economy_object(
+            persist_economy_object(
                 state,
                 EconomyObjectKind::$kind,
                 object.$id_field,
@@ -549,7 +546,7 @@ macro_rules! simple_post_get_handlers {
                 |store, value| store.$put_method(value),
             )
             .await?;
-            Ok(Json(EconomyObjectResponse { object, anchor }))
+            Ok(Json(EconomyObjectResponse { object }))
         }
 
         async fn $get_fn(
@@ -655,7 +652,7 @@ async fn handle_post_contribution_receipt(
         )
         .await?;
     }
-    let anchor = persist_economy_object(
+    persist_economy_object(
         state,
         EconomyObjectKind::ContributionReceipt,
         object.receipt_id,
@@ -665,7 +662,7 @@ async fn handle_post_contribution_receipt(
         |store, value| store.put_contribution_receipt(value),
     )
     .await?;
-    Ok(Json(EconomyObjectResponse { object, anchor }))
+    Ok(Json(EconomyObjectResponse { object }))
 }
 
 async fn handle_get_contribution_receipt(
@@ -689,7 +686,7 @@ async fn handle_post_contribution_offer(
     Json(payload): Json<ContributionOffer>,
 ) -> ApiResult<Json<EconomyObjectResponse<ContributionOffer>>> {
     let object = payload.anchor().map_err(map_economy_error)?;
-    let anchor = persist_economy_object(
+    persist_economy_object(
         state,
         EconomyObjectKind::ContributionOffer,
         object.offer_id,
@@ -699,7 +696,7 @@ async fn handle_post_contribution_offer(
         |store, value| store.put_contribution_offer(value),
     )
     .await?;
-    Ok(Json(EconomyObjectResponse { object, anchor }))
+    Ok(Json(EconomyObjectResponse { object }))
 }
 
 async fn handle_get_contribution_offer(
@@ -734,7 +731,7 @@ async fn handle_post_contribution_acceptance(
     object
         .validate_against_offer(&offer)
         .map_err(map_economy_error)?;
-    let anchor = persist_economy_object(
+    persist_economy_object(
         state,
         EconomyObjectKind::ContributionAcceptance,
         object.acceptance_id,
@@ -744,7 +741,7 @@ async fn handle_post_contribution_acceptance(
         |store, value| store.put_contribution_acceptance(value),
     )
     .await?;
-    Ok(Json(EconomyObjectResponse { object, anchor }))
+    Ok(Json(EconomyObjectResponse { object }))
 }
 
 async fn handle_get_contribution_acceptance(
@@ -795,7 +792,7 @@ async fn handle_post_bailment_wrapper(
     object
         .validate_against(&offer, &acceptance, &terms)
         .map_err(map_economy_error)?;
-    let anchor = persist_economy_object(
+    persist_economy_object(
         state,
         EconomyObjectKind::BailmentWrapper,
         object.wrapper_id,
@@ -805,7 +802,7 @@ async fn handle_post_bailment_wrapper(
         |store, value| store.put_bailment_wrapper(value),
     )
     .await?;
-    Ok(Json(EconomyObjectResponse { object, anchor }))
+    Ok(Json(EconomyObjectResponse { object }))
 }
 
 async fn handle_get_bailment_wrapper(
@@ -856,7 +853,7 @@ async fn handle_post_adoption_event(
     object
         .validate_against(&offer, &acceptance, &wrapper)
         .map_err(map_economy_error)?;
-    let anchor = persist_economy_object(
+    persist_economy_object(
         state,
         EconomyObjectKind::AdoptionEvent,
         object.adoption_id,
@@ -866,7 +863,7 @@ async fn handle_post_adoption_event(
         |store, value| store.put_adoption_event(value),
     )
     .await?;
-    Ok(Json(EconomyObjectResponse { object, anchor }))
+    Ok(Json(EconomyObjectResponse { object }))
 }
 
 async fn handle_get_adoption_event(
@@ -901,7 +898,7 @@ async fn handle_post_use_event(
     object
         .validate_against_adoption(&adoption)
         .map_err(map_economy_error)?;
-    let anchor = persist_economy_object(
+    persist_economy_object(
         state,
         EconomyObjectKind::UseEvent,
         object.use_event_id,
@@ -911,7 +908,7 @@ async fn handle_post_use_event(
         |store, value| store.put_use_event(value),
     )
     .await?;
-    Ok(Json(EconomyObjectResponse { object, anchor }))
+    Ok(Json(EconomyObjectResponse { object }))
 }
 
 async fn handle_get_use_event(
@@ -946,7 +943,7 @@ async fn handle_post_value_event(
     object
         .validate_against_use_event(&use_event)
         .map_err(map_economy_error)?;
-    let anchor = persist_economy_object(
+    persist_economy_object(
         state,
         EconomyObjectKind::ValueEvent,
         object.value_event_id,
@@ -956,7 +953,7 @@ async fn handle_post_value_event(
         |store, value| store.put_value_event(value),
     )
     .await?;
-    Ok(Json(EconomyObjectResponse { object, anchor }))
+    Ok(Json(EconomyObjectResponse { object }))
 }
 
 async fn handle_get_value_event(
@@ -1005,7 +1002,7 @@ async fn handle_post_mission_settlement(
         payload.created_at,
     )
     .map_err(map_economy_error)?;
-    let anchor = persist_economy_object(
+    persist_economy_object(
         state,
         EconomyObjectKind::MissionSettlement,
         object.settlement_id,
@@ -1015,7 +1012,7 @@ async fn handle_post_mission_settlement(
         |store, value| store.put_mission_settlement(value),
     )
     .await?;
-    Ok(Json(EconomyObjectResponse { object, anchor }))
+    Ok(Json(EconomyObjectResponse { object }))
 }
 
 async fn handle_get_mission_settlement(
@@ -1231,7 +1228,7 @@ async fn handle_post_automated_settlement_event(
         created_at_hlc: payload.created_at_hlc,
     })
     .map_err(map_economy_error)?;
-    let anchor = persist_economy_object(
+    persist_economy_object(
         state,
         EconomyObjectKind::AutomatedSettlementEvent,
         object.automated_settlement_id,
@@ -1241,7 +1238,7 @@ async fn handle_post_automated_settlement_event(
         |store, value| store.put_automated_settlement_event(value),
     )
     .await?;
-    Ok(Json(EconomyObjectResponse { object, anchor }))
+    Ok(Json(EconomyObjectResponse { object }))
 }
 
 async fn handle_get_automated_settlement_event(
@@ -1264,27 +1261,175 @@ async fn handle_get_automated_settlement_event(
 pub struct AppendRequest {
     pub effect: exo_economy::Effect,
     pub actor_public_key_hex: String,
+    #[serde(default)]
+    pub consent_bailment: Option<exo_consent::Bailment>,
+    #[serde(default)]
+    pub activated_policy: Option<PricingPolicy>,
 }
 
 async fn handle_append(
     State(state): State<Arc<EconomyApiState>>,
     Json(payload): Json<AppendRequest>,
 ) -> ApiResult<Json<EconomyRecordAnchor>> {
-    if state.durable_store.is_some() {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "organism append is refused while a durable backend still forges a global previous hash"
-                .into(),
-        ));
-    }
     let actor_key = parse_public_key(&payload.actor_public_key_hex)?;
     let effect = payload.effect;
+    let consent_bailment = payload.consent_bailment;
+    let activated_policy = payload.activated_policy;
+    if state.durable_store.is_some() {
+        return append_effect_durable(
+            state,
+            effect,
+            actor_key,
+            activated_policy,
+            consent_bailment,
+        )
+        .await;
+    }
     let anchor = with_store_blocking(state, move |store| {
         store
-            .append_effect(effect, &actor_key, None)
+            .append_effect(
+                effect,
+                &actor_key,
+                activated_policy,
+                consent_bailment.as_ref(),
+            )
             .map_err(map_economy_error)
     })
     .await?;
+    Ok(Json(anchor))
+}
+
+async fn append_effect_durable(
+    state: Arc<EconomyApiState>,
+    effect: exo_economy::Effect,
+    actor_key: exo_core::PublicKey,
+    activated_policy: Option<PricingPolicy>,
+    consent_bailment: Option<exo_consent::Bailment>,
+) -> ApiResult<Json<EconomyRecordAnchor>> {
+    let durable = state.durable_store.clone().ok_or((
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "economy durable store unavailable".into(),
+    ))?;
+    let organism_id = effect.organism_id;
+    let previous_tip = effect.previous_tip;
+    let binds_child = if effect.kind == exo_economy::EffectKind::FranchiseReplicated {
+        effect.child_organism_id
+    } else {
+        None
+    };
+
+    let loaded = tokio::task::spawn_blocking(move || {
+        let guard = durable.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "economy durable store unavailable".into(),
+            )
+        })?;
+        let head = guard.load_organism_head_sync(&organism_id).map_err(|err| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                err.to_string(),
+            )
+        })?;
+        let parent = if previous_tip == Hash256::ZERO {
+            None
+        } else {
+            guard.get_economy_anchor_sync(&previous_tip).map_err(|err| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    err.to_string(),
+                )
+            })?
+        };
+        let child = if previous_tip == Hash256::ZERO {
+            None
+        } else {
+            guard
+                .load_replication_child_sync(&previous_tip)
+                .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
+        };
+        Ok((head, parent, child))
+    })
+    .await
+    .map_err(|err| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("economy durable load failed: {err}"),
+        )
+    })??;
+    let (loaded_head, loaded_anchor, loaded_child) = loaded;
+
+    let memory = Arc::clone(&state);
+    let anchor = tokio::task::spawn_blocking(move || {
+        let mut guard = memory.store.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "economy store unavailable".into(),
+            )
+        })?;
+        if guard.organism(&effect.organism_id).is_none() {
+            if let Some(head) = loaded_head {
+                guard.restore_organism(head).map_err(map_economy_error)?;
+            }
+        }
+        if let Some(parent) = loaded_anchor {
+            guard.remember_anchor(parent).map_err(map_economy_error)?;
+        }
+        if let Some(child) = loaded_child {
+            guard.remember_replication(previous_tip, child);
+        }
+        guard
+            .append_effect(
+                effect,
+                &actor_key,
+                activated_policy,
+                consent_bailment.as_ref(),
+            )
+            .map_err(map_economy_error)
+    })
+    .await
+    .map_err(|err| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("economy append failed: {err}"),
+        )
+    })??;
+
+    let head = {
+        let guard = state.store.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "economy store unavailable".into(),
+            )
+        })?;
+        guard.organism(&organism_id).cloned().ok_or((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "admitted organism head missing".into(),
+        ))?
+    };
+    let durable = state.durable_store.clone().ok_or((
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "economy durable store unavailable".into(),
+    ))?;
+    let stored_anchor = anchor.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut guard = durable.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "economy durable store unavailable".into(),
+            )
+        })?;
+        guard
+            .insert_admitted_anchor_sync(&stored_anchor, &head, binds_child)
+            .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))
+    })
+    .await
+    .map_err(|err| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("economy durable append failed: {err}"),
+        )
+    })??;
     Ok(Json(anchor))
 }
 
@@ -2145,7 +2290,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let ruleset_response: EconomyObjectResponse<HonorGoodRuleset> =
             serde_json::from_slice(&read_body(response).await).unwrap();
-        assert_eq!(ruleset_response.anchor.object_hash, ruleset.content_hash);
+        assert_eq!(ruleset_response.object.content_hash, ruleset.content_hash);
 
         let mission = apex_velocity_catalyst_client_services_mission(Some(5_000_000)).unwrap();
         let response = app
@@ -2163,10 +2308,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let mission_response: EconomyObjectResponse<Mission> =
             serde_json::from_slice(&read_body(response).await).unwrap();
-        assert_eq!(
-            mission_response.anchor.previous_anchor_hash,
-            ruleset_response.anchor.anchor_hash
-        );
+        assert_eq!(mission_response.object.mission_id, mission.mission_id);
 
         let settlement_request = MissionSettlementRequest {
             mission_id: mission.mission_id,
@@ -2192,10 +2334,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let settlement_response: EconomyObjectResponse<MissionSettlement> =
             serde_json::from_slice(&read_body(response).await).unwrap();
-        assert_eq!(
-            settlement_response.anchor.previous_anchor_hash,
-            mission_response.anchor.anchor_hash
-        );
+        assert_eq!(settlement_response.object.mission_id, mission.mission_id);
         assert_eq!(settlement_response.object.charged_amount_micro_exo, 0);
         assert!(settlement_response.object.zero_fee_reason.is_some());
 
@@ -2226,28 +2365,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let latest_anchor: EconomyRecordAnchor =
-            serde_json::from_slice(&read_body(response).await).unwrap();
-        assert_eq!(
-            latest_anchor.anchor_hash,
-            settlement_response.anchor.anchor_hash
-        );
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(format!(
-                        "/api/v1/economy/anchors/{}",
-                        settlement_response.anchor.anchor_hash
-                    ))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -2266,10 +2384,7 @@ mod tests {
         let mission = apex_velocity_catalyst_client_services_mission(Some(1_000_000)).unwrap();
         let mission_response: EconomyObjectResponse<Mission> =
             post_object(&app, "/api/v1/economy/missions", &mission).await;
-        assert_eq!(
-            mission_response.anchor.previous_anchor_hash,
-            ruleset_response.anchor.anchor_hash
-        );
+        assert_eq!(mission_response.object.mission_id, mission.mission_id);
 
         let node = value_contribution_node(&ruleset);
         let node_response: EconomyObjectResponse<ValueContributionNode> =
@@ -2473,18 +2588,8 @@ mod tests {
         )
         .await;
 
-        let latest_anchor: EconomyRecordAnchor =
-            get_object(&app, "/api/v1/economy/anchors/latest".to_string()).await;
-        assert_eq!(
-            latest_anchor.anchor_hash, legacy_response.anchor.anchor_hash,
-            "latest economy anchor should track the last core object recorded through the adapter"
-        );
-        let direct_anchor: EconomyRecordAnchor = get_object(
-            &app,
-            format!("/api/v1/economy/anchors/{}", latest_anchor.anchor_hash),
-        )
-        .await;
-        assert_eq!(direct_anchor, latest_anchor);
+        let latest = get_response(&app, "/api/v1/economy/anchors/latest".to_string()).await;
+        assert_eq!(latest.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

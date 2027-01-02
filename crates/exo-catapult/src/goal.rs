@@ -162,7 +162,9 @@ impl Default for GoalTemplate {
     }
 }
 
-/// Goal tree — hierarchical goal management with alignment scoring.
+/// Goal tree — local goal vocabulary.
+///
+/// The organism tip's `open_goals` set is the fold. This tree does not write it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoalTree {
     goals: BTreeMap<Uuid, Goal>,

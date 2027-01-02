@@ -840,33 +840,14 @@ impl PostgresDagNodeStore {
         }
     }
 
-    async fn latest_economy_anchor_hash_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-    ) -> DagResult<Hash256> {
-        let value: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT value FROM dagdb_node_economy_meta \
-             WHERE tenant_id = $1 AND namespace = $2 AND key = 'latest_anchor_hash'",
-        )
-        .bind(&self.tenant_id)
-        .bind(&self.namespace)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(store_err)?;
-        match value {
-            Some(bytes) => decode_hash_bytes(&bytes, "dagdb_node_economy_meta.latest_anchor_hash"),
-            None => Ok(Hash256::ZERO),
-        }
-    }
-
-    pub(super) async fn put_economy_object_sync_async(
+    pub(super) async fn index_economy_object_body_sync_async(
         &self,
         object_kind: EconomyObjectKind,
         object_id: Hash256,
         content_hash: Hash256,
         created_at: Timestamp,
         object_cbor: Vec<u8>,
-    ) -> DagResult<EconomyRecordAnchor> {
+    ) -> DagResult<()> {
         if object_id == Hash256::ZERO {
             return Err(store_err("economy object_id must not be Hash256::ZERO"));
         }
@@ -878,18 +859,6 @@ impl PostgresDagNodeStore {
         }
 
         let mut tx = self.begin().await?;
-        let previous_anchor_hash = self.latest_economy_anchor_hash_tx(&mut tx).await?;
-        let anchor = EconomyRecordAnchor {
-            anchor_hash: Hash256::ZERO,
-            previous_anchor_hash,
-            object_kind,
-            object_id,
-            object_hash: content_hash,
-            created_at,
-        }
-        .anchor()
-        .map_err(store_err)?;
-        let anchor_cbor = encode_cbor(&anchor, "dagdb_node_economy_anchors.cbor_data")?;
         let created_physical_ms = sqlite_u64_to_i64(
             created_at.physical_ms,
             "dagdb_node_economy.created_physical_ms",
@@ -916,7 +885,39 @@ impl PostgresDagNodeStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| store_err(format!("insert DAG DB economy object: {e}")))?;
+        tx.commit().await.map_err(store_err)?;
+        Ok(())
+    }
 
+    pub(super) async fn insert_admitted_anchor_sync_async(
+        &self,
+        anchor: EconomyRecordAnchor,
+        head: exo_economy::OrganismHead,
+        binds_child: Option<Hash256>,
+    ) -> DagResult<()> {
+        let recomputed = anchor
+            .recompute_anchor_hash()
+            .map_err(|err| store_err(err.to_string()))?;
+        if anchor.anchor_hash != recomputed {
+            return Err(store_err(
+                "admitted anchor hash does not match its previous link",
+            ));
+        }
+        anchor
+            .validate()
+            .map_err(|err| store_err(err.to_string()))?;
+        let anchor_cbor = encode_cbor(&anchor, "dagdb_node_economy_anchors.cbor_data")?;
+        let head_cbor = encode_cbor(&head, "dagdb_node_economy_meta.organism")?;
+        let created_physical_ms = sqlite_u64_to_i64(
+            anchor.created_at.physical_ms,
+            "dagdb_node_economy.created_physical_ms",
+        )?;
+        let created_logical = sqlite_u64_to_i64(
+            u64::from(anchor.created_at.logical),
+            "dagdb_node_economy.created_logical",
+        )?;
+
+        let mut tx = self.begin().await?;
         sqlx::query(
             "INSERT INTO dagdb_node_economy_anchors (
                 tenant_id, namespace, anchor_hash, previous_anchor_hash, object_kind,
@@ -927,29 +928,91 @@ impl PostgresDagNodeStore {
         .bind(&self.namespace)
         .bind(anchor.anchor_hash.as_bytes().to_vec())
         .bind(anchor.previous_anchor_hash.as_bytes().to_vec())
-        .bind(object_kind.label())
-        .bind(object_id.as_bytes().to_vec())
-        .bind(content_hash.as_bytes().to_vec())
+        .bind(anchor.object_kind.label())
+        .bind(anchor.object_id.as_bytes().to_vec())
+        .bind(anchor.object_hash.as_bytes().to_vec())
         .bind(created_physical_ms)
         .bind(created_logical)
         .bind(anchor_cbor)
         .execute(&mut *tx)
         .await
-        .map_err(|e| store_err(format!("insert DAG DB economy anchor: {e}")))?;
+        .map_err(|e| store_err(format!("insert DAG DB admitted economy anchor: {e}")))?;
 
         sqlx::query(
             "INSERT INTO dagdb_node_economy_meta (tenant_id, namespace, key, value) \
-             VALUES ($1, $2, 'latest_anchor_hash', $3) \
+             VALUES ($1, $2, $3, $4) \
              ON CONFLICT (tenant_id, namespace, key) DO UPDATE SET value = EXCLUDED.value",
         )
         .bind(&self.tenant_id)
         .bind(&self.namespace)
-        .bind(anchor.anchor_hash.as_bytes().to_vec())
+        .bind(format!("organism:{}", head.organism_id))
+        .bind(head_cbor)
         .execute(&mut *tx)
         .await
         .map_err(store_err)?;
+
+        if let Some(child) = binds_child {
+            sqlx::query(
+                "INSERT INTO dagdb_node_economy_meta (tenant_id, namespace, key, value) \
+                 VALUES ($1, $2, $3, $4) \
+                 ON CONFLICT (tenant_id, namespace, key) DO UPDATE SET value = EXCLUDED.value",
+            )
+            .bind(&self.tenant_id)
+            .bind(&self.namespace)
+            .bind(format!("replication:{}", anchor.anchor_hash))
+            .bind(child.as_bytes().to_vec())
+            .execute(&mut *tx)
+            .await
+            .map_err(store_err)?;
+        }
         tx.commit().await.map_err(store_err)?;
-        Ok(anchor)
+        Ok(())
+    }
+
+    pub(super) async fn load_organism_head_sync_async(
+        &self,
+        organism_id: Hash256,
+    ) -> DagResult<Option<exo_economy::OrganismHead>> {
+        self.load_meta_cbor(&format!("organism:{organism_id}")).await
+    }
+
+    pub(super) async fn load_replication_child_sync_async(
+        &self,
+        anchor_hash: Hash256,
+    ) -> DagResult<Option<Hash256>> {
+        let mut tx = self.begin().await?;
+        let value: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT value FROM dagdb_node_economy_meta \
+             WHERE tenant_id = $1 AND namespace = $2 AND key = $3",
+        )
+        .bind(&self.tenant_id)
+        .bind(&self.namespace)
+        .bind(format!("replication:{anchor_hash}"))
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(store_err)?;
+        tx.commit().await.map_err(store_err)?;
+        value
+            .map(|bytes| decode_hash_bytes(&bytes, "dagdb_node_economy_meta.replication"))
+            .transpose()
+    }
+
+    async fn load_meta_cbor<T: DeserializeOwned>(&self, key: &str) -> DagResult<Option<T>> {
+        let mut tx = self.begin().await?;
+        let value: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT value FROM dagdb_node_economy_meta \
+             WHERE tenant_id = $1 AND namespace = $2 AND key = $3",
+        )
+        .bind(&self.tenant_id)
+        .bind(&self.namespace)
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(store_err)?;
+        tx.commit().await.map_err(store_err)?;
+        value
+            .map(|bytes| decode_cbor(&bytes, "dagdb_node_economy_meta"))
+            .transpose()
     }
 
     pub(super) async fn get_economy_object_sync_async<T>(

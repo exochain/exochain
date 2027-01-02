@@ -190,6 +190,19 @@ impl HeartbeatMonitor {
         }
     }
 
+    /// Project alerts from the organism tip's heartbeat map.
+    ///
+    /// `record` is a local reducer. The head map is the authority.
+    #[must_use]
+    pub fn projected(beats: &BTreeMap<Did, Timestamp>, warn_ms: u64, timeout_ms: u64) -> Self {
+        Self {
+            last_seen: beats.clone(),
+            history: BTreeMap::new(),
+            warn_ms,
+            timeout_ms,
+        }
+    }
+
     /// Record a heartbeat from an agent.
     pub fn record(&mut self, record: HeartbeatRecord) -> Result<()> {
         record.validate()?;
@@ -412,6 +425,20 @@ mod tests {
             finished: Some(Timestamp::new(time_ms + 100, 0)),
             usage: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn projected_monitor_reads_the_organism_map_not_a_side_log() {
+        let agent = test_did("agent1");
+        let mut beats = BTreeMap::new();
+        beats.insert(agent.clone(), Timestamp::new(1_000, 0));
+        let monitor = HeartbeatMonitor::projected(&beats, 100, 200);
+        assert_eq!(monitor.agent_count(), 1);
+        assert!(monitor.history(&agent).is_none());
+        let alerts = monitor.check_health(&Timestamp::new(1_300, 0));
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].severity, AlertSeverity::Critical);
+        assert_eq!(alerts[0].last_seen, Timestamp::new(1_000, 0));
     }
 
     #[test]

@@ -224,6 +224,27 @@ pub struct BudgetLedger {
     events: Vec<CostEvent>,
 }
 
+/// Integer-only threshold: `spent * 10_000 >= limit * warn_threshold_bps`.
+fn budget_verdict(spent: u64, policy: &BudgetPolicy) -> Option<BudgetVerdict> {
+    if spent >= policy.limit && policy.hard_stop {
+        return Some(BudgetVerdict::HardStop {
+            spent,
+            limit: policy.limit,
+        });
+    }
+    if spent.checked_mul(10_000).is_none_or(|scaled| {
+        scaled >= policy
+            .limit
+            .saturating_mul(u64::from(policy.warn_threshold_bps))
+    }) {
+        return Some(BudgetVerdict::Warning {
+            spent,
+            limit: policy.limit,
+        });
+    }
+    None
+}
+
 impl BudgetLedger {
     /// Create an empty budget ledger.
     #[must_use]
@@ -250,7 +271,10 @@ impl BudgetLedger {
         Ok(())
     }
 
-    /// Record a cost event.
+    /// Record a cost event into the local rehearsal log.
+    ///
+    /// The organism tip's `spent_cents` is the fold. This log is not a second
+    /// ledger: an event that would overflow the checked company total is refused.
     pub fn record_cost(&mut self, event: CostEvent) -> Result<()> {
         event.validate()?;
         if self.events.iter().any(|existing| existing.id == event.id) {
@@ -258,55 +282,60 @@ impl BudgetLedger {
                 reason: format!("duplicate cost event id {}", event.id),
             });
         }
+        let spent = self.total_spent(&BudgetScope::Company, &event.metric)?;
+        let _ = exo_economy::fold_u64(spent, event.amount).map_err(|_| {
+            CatapultError::InvalidCostEvent {
+                reason: "cost fold overflowed".into(),
+            }
+        })?;
         self.events.push(event);
         Ok(())
     }
 
-    /// Calculate total spent for a given scope and metric.
-    #[must_use]
-    pub fn total_spent(&self, scope: &BudgetScope, metric: &BudgetMetric) -> u64 {
-        self.events
-            .iter()
-            .filter(|e| {
-                e.metric == *metric
-                    && match scope {
-                        BudgetScope::Company => true,
-                        BudgetScope::Agent { slot } => e.slot == *slot,
-                        BudgetScope::Phase { .. } => true, // Phase filtering needs external state
-                    }
-            })
-            .map(|e| e.amount)
-            .fold(0u64, u64::saturating_add)
+    /// Sum the rehearsal log. Overflow fails closed; it does not saturate.
+    pub fn total_spent(&self, scope: &BudgetScope, metric: &BudgetMetric) -> Result<u64> {
+        let mut total = 0u64;
+        for event in self.events.iter().filter(|e| {
+            e.metric == *metric
+                && match scope {
+                    BudgetScope::Company => true,
+                    BudgetScope::Agent { slot } => e.slot == *slot,
+                    BudgetScope::Phase { .. } => true,
+                }
+        }) {
+            total = exo_economy::fold_u64(total, event.amount).map_err(|_| {
+                CatapultError::InvalidCostEvent {
+                    reason: "cost fold overflowed".into(),
+                }
+            })?;
+        }
+        Ok(total)
     }
 
-    /// Check enforcement for a specific scope.
-    ///
-    /// Uses integer-only arithmetic: `spent * 10_000 >= limit * warn_threshold_bps`
-    #[must_use]
-    pub fn check_enforcement(&self, scope: &BudgetScope) -> BudgetVerdict {
+    /// Check a local rehearsal log. Prefer [`Self::check_organism_spent`] for
+    /// the company figure the organism tip already folded.
+    pub fn check_enforcement(&self, scope: &BudgetScope) -> Result<BudgetVerdict> {
         for policy in &self.policies {
             if !policy.is_active || policy.scope != *scope {
                 continue;
             }
-            let spent = self.total_spent(scope, &policy.metric);
-
-            if spent >= policy.limit && policy.hard_stop {
-                return BudgetVerdict::HardStop {
-                    spent,
-                    limit: policy.limit,
-                };
+            let spent = self.total_spent(scope, &policy.metric)?;
+            if let Some(verdict) = budget_verdict(spent, policy) {
+                return Ok(verdict);
             }
+        }
+        Ok(BudgetVerdict::Ok)
+    }
 
-            // Integer-only threshold check: spent * 10_000 >= limit * warn_bps
-            if spent.checked_mul(10_000).is_none_or(|s| {
-                s >= policy
-                    .limit
-                    .saturating_mul(u64::from(policy.warn_threshold_bps))
-            }) {
-                return BudgetVerdict::Warning {
-                    spent,
-                    limit: policy.limit,
-                };
+    /// Pure company check against the organism tip. Local events are ignored.
+    #[must_use]
+    pub fn check_organism_spent(&self, organism_spent: u64) -> BudgetVerdict {
+        for policy in &self.policies {
+            if !policy.is_active || policy.scope != BudgetScope::Company {
+                continue;
+            }
+            if let Some(verdict) = budget_verdict(organism_spent, policy) {
+                return verdict;
             }
         }
         BudgetVerdict::Ok
@@ -616,8 +645,13 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            ledger.check_enforcement(&BudgetScope::Company),
+            ledger.check_enforcement(&BudgetScope::Company).unwrap(),
             BudgetVerdict::Ok
+        );
+        assert_eq!(
+            ledger.check_organism_spent(1_000_000),
+            BudgetVerdict::Ok,
+            "an inactive policy does not spend the organism fold"
         );
     }
 
@@ -625,7 +659,7 @@ mod tests {
     fn empty_ledger_ok() {
         let ledger = BudgetLedger::new();
         assert_eq!(
-            ledger.check_enforcement(&BudgetScope::Company),
+            ledger.check_enforcement(&BudgetScope::Company).unwrap(),
             BudgetVerdict::Ok
         );
     }
@@ -640,7 +674,7 @@ mod tests {
             .record_cost(make_cost(OdaSlot::VentureCommander, 50_000))
             .unwrap();
         assert_eq!(
-            ledger.check_enforcement(&BudgetScope::Company),
+            ledger.check_enforcement(&BudgetScope::Company).unwrap(),
             BudgetVerdict::Ok
         );
     }
@@ -651,12 +685,11 @@ mod tests {
         ledger
             .add_policy(make_policy(BudgetScope::Company, 100_000))
             .unwrap();
-        // 85% of budget — exceeds 80% warning threshold
         ledger
             .record_cost(make_cost(OdaSlot::VentureCommander, 85_000))
             .unwrap();
         assert!(matches!(
-            ledger.check_enforcement(&BudgetScope::Company),
+            ledger.check_enforcement(&BudgetScope::Company).unwrap(),
             BudgetVerdict::Warning { .. }
         ));
     }
@@ -671,7 +704,7 @@ mod tests {
             .record_cost(make_cost(OdaSlot::VentureCommander, 100_001))
             .unwrap();
         assert!(matches!(
-            ledger.check_enforcement(&BudgetScope::Company),
+            ledger.check_enforcement(&BudgetScope::Company).unwrap(),
             BudgetVerdict::HardStop { .. }
         ));
     }
@@ -683,17 +716,18 @@ mod tests {
             slot: OdaSlot::GrowthEngineer1,
         };
         ledger.add_policy(make_policy(scope, 10_000)).unwrap();
-        // Cost from a different slot should not count
         ledger
             .record_cost(make_cost(OdaSlot::VentureCommander, 50_000))
             .unwrap();
-        assert_eq!(ledger.check_enforcement(&scope), BudgetVerdict::Ok);
-        // Cost from the target slot should count
+        assert_eq!(
+            ledger.check_enforcement(&scope).unwrap(),
+            BudgetVerdict::Ok
+        );
         ledger
             .record_cost(make_cost(OdaSlot::GrowthEngineer1, 10_001))
             .unwrap();
         assert!(matches!(
-            ledger.check_enforcement(&scope),
+            ledger.check_enforcement(&scope).unwrap(),
             BudgetVerdict::HardStop { .. }
         ));
     }
@@ -708,38 +742,56 @@ mod tests {
             .record_cost(make_cost(OdaSlot::VentureCommander, 200))
             .unwrap();
         assert_eq!(
-            ledger.total_spent(&BudgetScope::Company, &BudgetMetric::BilledCents),
+            ledger
+                .total_spent(&BudgetScope::Company, &BudgetMetric::BilledCents)
+                .unwrap(),
             300
         );
     }
 
     #[test]
-    fn total_spent_saturates_overflow_and_preserves_hard_stop() {
+    fn cost_fold_fails_closed_on_overflow() {
         let mut ledger = BudgetLedger::new();
-        assert!(
-            ledger
-                .add_policy(make_policy(BudgetScope::Company, 100))
-                .is_ok()
-        );
-        assert!(
-            ledger
-                .record_cost(make_cost(OdaSlot::VentureCommander, u64::MAX))
-                .is_ok()
-        );
+        ledger
+            .add_policy(make_policy(BudgetScope::Company, 100))
+            .unwrap();
+        ledger
+            .record_cost(make_cost(OdaSlot::VentureCommander, u64::MAX))
+            .unwrap();
         assert!(
             ledger
                 .record_cost(make_cost(OdaSlot::GrowthEngineer1, 1))
-                .is_ok()
+                .is_err()
         );
-
         assert_eq!(
-            ledger.total_spent(&BudgetScope::Company, &BudgetMetric::BilledCents),
+            ledger
+                .total_spent(&BudgetScope::Company, &BudgetMetric::BilledCents)
+                .unwrap(),
             u64::MAX
         );
         assert!(matches!(
-            ledger.check_enforcement(&BudgetScope::Company),
+            ledger.check_enforcement(&BudgetScope::Company).unwrap(),
             BudgetVerdict::HardStop {
                 spent: u64::MAX,
+                limit: 100
+            }
+        ));
+    }
+
+    #[test]
+    fn organism_spent_is_the_company_check_not_the_local_log() {
+        let mut ledger = BudgetLedger::new();
+        ledger
+            .add_policy(make_policy(BudgetScope::Company, 100))
+            .unwrap();
+        ledger
+            .record_cost(make_cost(OdaSlot::VentureCommander, 10_000))
+            .unwrap();
+        assert_eq!(ledger.check_organism_spent(0), BudgetVerdict::Ok);
+        assert!(matches!(
+            ledger.check_organism_spent(100),
+            BudgetVerdict::HardStop {
+                spent: 100,
                 limit: 100
             }
         ));

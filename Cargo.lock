@@ -1893,11 +1893,8 @@ name = "exochain-catapult"
 version = "0.4.0"
 dependencies = [
  "ciborium",
- "exochain-authority",
- "exochain-consent",
  "exochain-core",
- "exochain-escalation",
- "exochain-identity",
+ "exochain-economy",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -2122,9 +2119,11 @@ name = "exochain-economy"
 version = "0.4.0"
 dependencies = [
  "ciborium",
+ "exochain-consent",
  "exochain-core",
  "serde",
  "thiserror 2.0.18",
+ "uuid",
 ]
 
 [[package]]
