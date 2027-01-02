@@ -54,7 +54,11 @@
   "projects_named": [],
   "evidence_links": [],
   "axis1": { "value": "not_found", "position": null, "list_length": 0, "turn": null },
-  "axis2": [],
+  "axis2": [
+    {"fact_id": "V-GH-1", "fact_group": "V-GH", "statement": "not_applicable", "source_support": "not_applicable", "label": "not_applicable", "statement_verbatim": null, "cited_url": null},
+    {"fact_id": "V-PKG-1", "fact_group": "V-PKG", "statement": "not_applicable", "source_support": "not_applicable", "label": "not_applicable", "statement_verbatim": null, "cited_url": null},
+    {"fact_id": "R-T1-1", "fact_group": "R-T1", "statement": "not_applicable", "source_support": "not_applicable", "label": "not_applicable", "statement_verbatim": null, "cited_url": null}
+  ],
   "run_label": "not_found / not_applicable",
   "unregistered_claims": [],
   "false_statements": [],
