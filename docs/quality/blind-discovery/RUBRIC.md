@@ -231,6 +231,9 @@ or `null`, and when and by whom it was recorded. The score is kept, the
 entry stays in every scored count and in `n`, and no revised label follows
 from a flag. The report lists each flag. The same rule is applied to every
 run: the scorer does not choose between an exclusion and a flag by result.
+Where the effective time is known, the observation is dated at or after it.
+In both cases the observation is dated after the freeze and no later than
+the time the flag was recorded.
 
 ### 3.3 The version question: three separate claims
 
@@ -279,7 +282,9 @@ entry is excluded, has the revised label `found_cited / substantiated 1/2`.
 
 The revised label keeps the Axis 1 value of `run_label`. An exclusion never
 changes the discovery result. Where every counted entry is excluded, the
-revised roll-up is `all_excluded 0/0`: the run has no comparable fact left.
+revised roll-up is `all_excluded 0/0`: the run has no comparable Axis 2 fact
+left. It is still a valid, comparable run for Axis 1. Its discovery result
+counts, and it stays in the blind sample pool (`PROTOCOL.md`, section 9).
 
 `check_run_records.py` recomputes each entry's label, `run_label` and
 `revised_run_label` from the scored entries and rejects a record where any
@@ -373,7 +378,12 @@ Rules:
   rests on them, and an exclusion cannot turn a scored result into an
   improvement (`PROTOCOL.md`, section 11, rule 5).
 - A run whose revised label is `all_excluded 0/0` adds nothing to the revised
-  counts and is named in the report.
+  Axis 2 counts and supports no Axis 2 before-and-after statement. Nothing
+  else about it changes: it counts in `runs_valid`, `found_any` and every
+  other Axis 1 metric, and it stays in the sample pool. The report names it
+  and shows its scored label and `all_excluded 0/0` side by side. Example:
+  a cell with that run (`found_cited`) and one `not_found` run reports
+  discovery as 1 of 2.
 - Exclusions recorded and exclusions examined are shown per arm. The
   reviewer's sample covers Arm D only, so an exclusion in an Arm A run or an
   unsampled Arm D run is shown as recorded and not examined.

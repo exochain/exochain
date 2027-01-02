@@ -50,8 +50,9 @@ Out of scope (issue #907, "Objective"):
 | `docs/quality/blind-discovery/PROTOCOL.md` | Method, controls, comparability, review. Public. | EXOCHAIN core (documentation) |
 | `docs/quality/blind-discovery/RUBRIC.md` | Prompt rules, scoring scales, pre-registration slots. Public. | EXOCHAIN core (documentation) |
 | `docs/quality/blind-discovery/run-record.schema.json` | Evidence schema for one run. Public. | EXOCHAIN core (documentation) |
-| `docs/quality/blind-discovery/fixtures/*.json` | Fourteen synthetic run records that check the attestation rule (section 6.3), the Arm D Axis 1 rule (RUBRIC.md section 3.1), the exclusion and flag rules (section 8.3, RUBRIC.md section 3.2) and the report validation (section 9). No real run data. Public. | EXOCHAIN core (documentation) |
+| `docs/quality/blind-discovery/fixtures/*.json` | Twenty-two synthetic run records that check the attestation rule (section 6.3), the Arm D Axis 1 rule (RUBRIC.md section 3.1), the exclusion and flag rules (section 8.3, RUBRIC.md section 3.2) and the report validation (section 9). No real run data. Public. | EXOCHAIN core (documentation) |
 | `docs/quality/blind-discovery/check_run_records.py` | Report validation: recomputes labels and counts and checks date order on every included run record (section 9). Standard library only. Public. | EXOCHAIN core (documentation) |
+| `docs/quality/blind-discovery/synthetic-applicability-map.json` | A stand-in applicability map for the fixtures. The real map is sealed and is not in the repository. Public. | EXOCHAIN core (documentation) |
 | `docs/quality/blind-discovery/test_check_run_records.py` | Tests for the report validation, run against the fixtures. Public. | EXOCHAIN core (documentation) |
 | Sealed instrument (not in the repository until reveal, section 5) | Exact prompts, expected sources, readiness facts. | EXOCHAIN core (documentation) once revealed |
 | Agent transcripts, screenshots, search result pages | Raw run output. | Imported evidence |
@@ -629,7 +630,28 @@ three and rejects five:
 | `revised-label-axis1-not-applicable-rejected.json` | The revised label changes Axis 1 to `not_applicable`. | Rejected |
 | `revised-label-axis1-not-found-rejected.json` | The revised label changes Axis 1 to `not_found`. | Rejected |
 | `revised-label-count-rejected.json` | The revised label says `90/90` where the entries give `1/2`. | Rejected |
-| `all-excluded-allowed.json` | Every counted entry is excluded. The revised label is `all_excluded 0/0`. | Accepted, and named as a run with no comparable fact |
+| `all-excluded-allowed.json` | Every counted entry is excluded. The revised label is `all_excluded 0/0`. | Accepted, and named as a run with no comparable Axis 2 fact |
+
+Eight more check the freeze anchor, the fact set and flag dates. All eight
+validate against the schema:
+
+| Fixture | Case | Report validation |
+|---|---|---|
+| `run-before-freeze-comment-rejected.json` | A run with no exclusion starts after the freeze commit and before the freeze comment. | Rejected |
+| `run-at-freeze-comment-allowed.json` | The same run starts at the comment's timestamp. | Accepted |
+| `fact-omitted-rejected.json` | One applicable fact has no entry. The labels and counts still agree, and the revised count reads 1/1 where it should read 1/2. | Rejected |
+| `fact-duplicate-rejected.json` | One fact is entered twice. | Rejected |
+| `fact-extra-rejected.json` | An entry names a fact that does not apply to the prompt. | Rejected |
+| `flag-observed-before-effective-rejected.json` | A flag's observation is dated before the change took effect. | Rejected |
+| `flag-observed-after-recorded-rejected.json` | A flag's observation is dated after the flag was recorded. | Rejected |
+| `not-found-same-cell-allowed.json` | A `not_found` run in the same cell and exposure group as `all-excluded-allowed.json`. | Accepted |
+
+Run on `all-excluded-allowed.json` and `not-found-same-cell-allowed.json`
+together, the script reports discovery for the cell as 1 found of 2 runs and
+lists both in the sampling pool. It names the first with its scored label
+`found_cited / false_statement 1/3` and its revised label
+`found_cited / all_excluded 0/0`. A registry change therefore does not move
+the discovery count or the pool.
 
 **Reference projects.** The sealed instrument names a small fixed set of other
 projects whose documentation the maintainers do not control. The scorer
@@ -649,8 +671,28 @@ author of the README rewrite.
 
 **Report validation, under either option.** Before any count is reported,
 `check_run_records.py` is run on every run record the report includes, in
-both phases and both arms, with the baseline freeze time from the freeze
-record. It is not a sample. For each record it:
+both phases and both arms. It is not a sample. A record is included only if
+it passes both the schema and this script; neither replaces the other. For
+example, `attestation-unverified-control.json` passes the script and fails
+the schema.
+
+The script takes two inputs that bind it to the frozen experiment:
+
+- The freeze time is the timestamp GitHub shows on the unedited freeze
+  comment on #907 (section 5.3), not the time of the freeze commit. Every
+  record is checked against it, with or without an exclusion. A run that
+  started before it is rejected; a run that started at it is accepted.
+- The applicability map is the sealed one (`RUBRIC.md`, section 3.2). Each
+  record's Axis 2 entries must be exactly the applicable facts for its
+  prompt: none missing, none twice, none extra. Because the map is sealed,
+  this step is run privately by a custodian or the reviewer, who hold the
+  sealed instrument, and never by an operator. Only the script's PASS or
+  FAIL lines and its summary leave that session. The SHA-256 of the map
+  file used is recorded, and the reviewer confirms that file against the
+  sealed instrument during the private check in section 5.6.
+
+A run ID that appears on more than one record fails the report and is
+counted once. For each record the script:
 
 - recomputes each entry's label from the two scored fields, and the run
   label and its `k/n` from the entries;
@@ -662,18 +704,23 @@ record. It is not a sample. For each record it:
 - requires each flag to have been recorded after `scored_at`, and an
   `after_run` flag to give an effective time at or after the start of the
   run;
+- requires a flag's observation to be dated after the freeze and no later
+  than the time the flag was recorded, and, where the effective time is
+  known, no earlier than it;
 - checks that the lists of missing and false statements follow from the
   entries.
 
 A record that fails is corrected, with the correction recorded, or the run
 is reported as invalid. The script also prints the number of exclusions and
-flags recorded per arm and the runs left with no comparable fact. It checks
-arithmetic and date order only. Whether a source shows what an exclusion
+flags recorded per arm, the runs left with no comparable Axis 2 fact, the
+Arm D discovery count per cell and exposure group, and the Arm D sampling
+pool. A run with every counted entry excluded stays in those last two. The
+script checks arithmetic, date order and the fact set only. Whether a source shows what an exclusion
 says is a judgment, and it stays with the reviewer. The script is run from
 this folder, and its tests with `python -I test_check_run_records.py`:
 
 ```text
-python -I check_run_records.py --baseline-freeze <freeze time> <run records>
+python -I check_run_records.py --baseline-freeze <freeze comment time> --applicability-map <map file> <run records>
 ```
 
 **Option 1: reproduction.** The reviewer builds their own clean runner and
@@ -690,7 +737,8 @@ run records.
 - Selection: the reviewer supplies a nonce after all scoring is locked. Runs
   are sorted by the SHA-256 of the run ID joined to that nonce, and the sample
   is taken from the top of the list within each phase. The operator cannot
-  choose the sample.
+  choose the sample. A run stays in the pool whatever exclusions or flags it
+  carries.
 - Blinding: the transcripts are given to the reviewer with the phase label,
   run date, the original scores and any exclusions and revised labels
   removed. The reviewer scores them with the frozen rubric, against the
@@ -814,7 +862,8 @@ note that cites a result from this protocol.
      scored against the frozen facts. The revised counts are shown beside
      them and are descriptive only. A movement that appears only in the
      revised counts is not an improvement, and a run left with no comparable
-     fact counts toward none.
+     Axis 2 fact supports no Axis 2 improvement. Its discovery result counts
+     as scored.
 
    The statement names the metric, the cells and the dates. It is still
    bound by rule 2.

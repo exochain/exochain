@@ -9,15 +9,28 @@ order the protocol requires (PROTOCOL.md section 9, RUBRIC.md sections 3.2
 and 3.5).
 
 It is applied to every run record included in a report, not to a sample. It
-recomputes arithmetic and date order. It does not judge whether a source
-shows what an exclusion says; that stays with the independent reviewer.
+recomputes arithmetic and date order, and it compares each record's Axis 2
+entries with the applicable facts for its prompt. It does not judge whether
+a source shows what an exclusion says; that stays with the independent
+reviewer.
 
-Standard library only. Run it on records that already validate against the
-schema:
+A record is included in a report only if it passes both this script and the
+schema. Neither replaces the other.
 
-    python -I check_run_records.py --baseline-freeze 2026-02-01T00:00:00Z fixtures/*.json
+--baseline-freeze is the timestamp GitHub shows on the freeze comment on
+issue #907 (PROTOCOL.md section 5.3), not the time of the freeze commit.
+--applicability-map is a JSON file {"prompts": {prompt ID: [fact IDs]}}. The
+real map is sealed, so a real report is validated privately by someone who
+holds the sealed instrument, and only the PASS or FAIL lines and the summary
+leave that session. synthetic-applicability-map.json serves the fixtures.
 
-Exit status is 0 when every record passes and 1 otherwise.
+Standard library only:
+
+    python -I check_run_records.py --baseline-freeze 2026-01-01T00:00:00Z \
+        --applicability-map synthetic-applicability-map.json fixtures/*.json
+
+Exit status is 0 when every record passes and no run ID repeats, and 1
+otherwise.
 """
 import argparse
 import datetime
@@ -37,6 +50,15 @@ FOUND = ("named_no_source", "named_third_party_source", "found_cited")
 
 def load(path):
     return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+
+
+def load_map(path):
+    """Applicable fact IDs per prompt ID, from a {"prompts": {...}} file."""
+    prompts = load(path)["prompts"]
+    for prompt, facts in prompts.items():
+        if len(set(facts)) != len(facts):
+            raise ValueError("applicability map lists a fact twice for %s" % prompt)
+    return prompts
 
 
 def parse_time(value):
@@ -83,8 +105,13 @@ def counted_labels(record, *, revised):
     return labels
 
 
-def check_record(record, baseline_freeze):
-    """Return a list of (code, message) for one record. Empty means it passes."""
+def check_record(record, baseline_freeze, applicable=None):
+    """Return a list of (code, message) for one record. Empty means it passes.
+
+    baseline_freeze is the freeze comment's timestamp. applicable is the
+    applicability map from load_map; without it the fact set is checked for
+    duplicates only.
+    """
     errors = []
 
     def fail(code, message):
@@ -102,6 +129,26 @@ def check_record(record, baseline_freeze):
     scored = parse_time(record["scored_at"])
     if not started <= ended <= scored:
         fail("run_dates_out_of_order", "started_at, ended_at and scored_at are not in order")
+    freeze = None
+    if baseline_freeze is None:
+        fail("baseline_freeze_required", "every record is checked against the freeze comment's timestamp")
+    else:
+        freeze = parse_time(baseline_freeze)
+        if started < freeze:
+            fail("run_before_freeze", "the run started before the freeze comment's timestamp")
+
+    fact_ids = [entry.get("fact_id") for entry in entries]
+    for fact in sorted({f for f in fact_ids if fact_ids.count(f) > 1}):
+        fail("fact_duplicate", "%s: more than one Axis 2 entry" % fact)
+    if applicable is not None:
+        prompt = record.get("prompt_id")
+        if prompt not in applicable:
+            fail("prompt_not_in_map", "%s: the applicability map has no such prompt" % prompt)
+        else:
+            for fact in sorted(set(applicable[prompt]) - set(fact_ids)):
+                fail("fact_missing", "%s: applicable to %s and has no Axis 2 entry" % (fact, prompt))
+            for fact in sorted(set(fact_ids) - set(applicable[prompt])):
+                fail("fact_extra", "%s: not applicable to %s" % (fact, prompt))
 
     for entry in entries:
         fact = entry.get("fact_id")
@@ -127,8 +174,6 @@ def check_record(record, baseline_freeze):
     excluded = [e for e in entries if "exclusion" in e]
     if excluded and record.get("phase") != "post_change":
         fail("exclusion_on_baseline", "only a post-change record carries an exclusion")
-    if excluded and baseline_freeze is None:
-        fail("baseline_freeze_required", "a record with an exclusion needs --baseline-freeze")
 
     for entry in entries:
         fact = entry.get("fact_id")
@@ -145,7 +190,7 @@ def check_record(record, baseline_freeze):
             if not effective < started:
                 fail("exclusion_not_effective_before_run",
                      "%s: the change was not in effect before the run started" % fact)
-            if baseline_freeze is not None and not parse_time(baseline_freeze) < effective:
+            if freeze is not None and not freeze < effective:
                 fail("exclusion_not_after_freeze", "%s: the change is not later than the baseline freeze" % fact)
             if not effective <= observed <= recorded:
                 fail("exclusion_dates_out_of_order",
@@ -161,7 +206,15 @@ def check_record(record, baseline_freeze):
                     fail("flag_timing_mismatch", "%s: timing unknown with an effective_at" % fact)
             elif effective is None or not started <= parse_time(effective):
                 fail("flag_timing_mismatch", "%s: timing after_run needs an effective_at at or after started_at" % fact)
-            if not scored < parse_time(flag["recorded_at"]):
+            observed = parse_time(flag["observed_at"])
+            flag_recorded = parse_time(flag["recorded_at"])
+            earliest = parse_time(effective) if effective is not None else observed
+            if not earliest <= observed <= flag_recorded:
+                fail("flag_dates_out_of_order",
+                     "%s: the flag's effective_at, observed_at and recorded_at are not in order" % fact)
+            if freeze is not None and not freeze < observed:
+                fail("flag_not_after_freeze", "%s: the flag's observation is not later than the freeze" % fact)
+            if not scored < flag_recorded:
                 fail("flag_before_score_lock", "%s: the flag was recorded before scored_at" % fact)
 
     revised = record.get("revised_run_label")
@@ -175,38 +228,74 @@ def check_record(record, baseline_freeze):
     return errors
 
 
+def check_set(records):
+    """Checks across the records of one report."""
+    ids = [record["run_id"] for record in records]
+    return [("duplicate_run_id", "%s: more than one record has this run ID" % run_id)
+            for run_id in sorted({i for i in ids if ids.count(i) > 1})]
+
+
 def summarize(records):
-    """Counts a report needs beside the reviewer's own counts."""
+    """Counts a report needs beside the reviewer's own counts.
+
+    A run ID is counted once. Exclusions touch Axis 2 only: a run whose
+    counted entries are all excluded still counts for discovery and stays in
+    the sampling pool.
+    """
     recorded = {"A": 0, "D": 0}
     flagged = {"A": 0, "D": 0}
     empty = []
+    cells = {}
+    pool = []
+    seen = set()
     for record in records:
+        if record["run_id"] in seen:
+            continue
+        seen.add(record["run_id"])
         entries = record.get("axis2", [])
         exclusions = sum(1 for e in entries if "exclusion" in e)
         recorded[record["arm"]] += exclusions
         flagged[record["arm"]] += sum(1 for e in entries if "fact_change_flag" in e)
         if exclusions and not counted_labels(record, revised=True):
-            empty.append(record["run_id"])
+            empty.append({
+                "run_id": record["run_id"],
+                "run_label": record["run_label"],
+                "revised_run_label": record["revised_run_label"],
+            })
+        if record["arm"] == "D" and record.get("valid"):
+            context = record["context"]
+            key = (record["phase"], context["product"], context["model_identifier"],
+                   context["search_condition"], record["contamination"]["result"])
+            cell = cells.setdefault(key, {"found": 0, "runs": 0})
+            cell["runs"] += 1
+            cell["found"] += record["axis1"]["value"] in FOUND
+            pool.append(record["run_id"])
+    names = ("phase", "product", "model_identifier", "search_condition", "exposure")
     return {
         "exclusions_recorded": recorded,
         "fact_changes_flagged": flagged,
-        "runs_with_no_comparable_fact": sorted(empty),
+        "runs_with_no_comparable_axis2_fact": sorted(empty, key=lambda item: item["run_id"]),
+        "discovery": [dict(zip(names, key), **cells[key]) for key in sorted(cells)],
+        "sampling_pool": sorted(pool),
     }
 
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--baseline-freeze", help="UTC time of the baseline freeze, from the freeze record")
+    parser.add_argument("--baseline-freeze", required=True,
+                        help="UTC timestamp of the freeze comment on issue #907")
+    parser.add_argument("--applicability-map", required=True,
+                        help="JSON file with the applicable fact IDs per prompt ID")
     parser.add_argument("records", nargs="+")
     args = parser.parse_args(argv)
-    if args.baseline_freeze is not None:
-        parse_time(args.baseline_freeze)
+    parse_time(args.baseline_freeze)
+    applicable = load_map(args.applicability_map)
 
     failed = False
     passed = []
     for path in args.records:
         record = load(path)
-        errors = check_record(record, args.baseline_freeze)
+        errors = check_record(record, args.baseline_freeze, applicable)
         print("%s %s" % ("FAIL" if errors else "PASS", path))
         for code, message in errors:
             print("  %s: %s" % (code, message))
@@ -214,6 +303,9 @@ def main(argv):
             failed = True
         else:
             passed.append(record)
+    for code, message in check_set(passed):
+        print("FAIL %s: %s" % (code, message))
+        failed = True
     print(json.dumps(summarize(passed), sort_keys=True))
     return 1 if failed else 0
 
