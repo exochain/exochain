@@ -1,0 +1,10 @@
+{
+  "note": "Synthetic applicability map for the fixtures, not the sealed one. The sealed instrument holds the real map (RUBRIC.md section 3.2); it is never committed. SPDX-License-Identifier: Apache-2.0",
+  "prompts": {
+    "D-T1": [
+      "V-GH-1",
+      "V-PKG-1",
+      "R-T1-1"
+    ]
+  }
+}
