@@ -290,7 +290,10 @@ fn is_crosschecked_anchor_route(method: &axum::http::Method, path: &str) -> bool
     if method == axum::http::Method::POST {
         return path == ROUTE;
     }
-    if method != axum::http::Method::GET {
+    // axum serves HEAD through the GET handler, so HEAD on the readback
+    // route must take the same scoped-bearer check as GET instead of
+    // falling through to the public-read path.
+    if method != axum::http::Method::GET && method != axum::http::Method::HEAD {
         return false;
     }
     path.strip_prefix("/api/v1/anchors/crosschecked/")
@@ -772,6 +775,37 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(escaped.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn crosschecked_readback_head_is_checked_exactly_like_get() {
+        const URI: &str = "/api/v1/anchors/crosschecked/5353535353535353535353535353535353535353535353535353535353535353";
+        const SCOPED: &str =
+            "Bearer 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        for authorization in [None, Some("Bearer test-token-abc123"), Some(SCOPED)] {
+            let mut statuses = Vec::new();
+            for method in ["GET", "HEAD"] {
+                let mut builder = Request::builder().method(method).uri(URI);
+                if let Some(value) = authorization {
+                    builder = builder.header("Authorization", value);
+                }
+                let response = crosschecked_scoped_bearer_test_app()
+                    .oneshot(builder.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                statuses.push(response.status());
+            }
+            assert_eq!(
+                statuses[0], statuses[1],
+                "HEAD must be refused or accepted exactly like GET ({authorization:?})"
+            );
+            let expected = match authorization {
+                None => StatusCode::UNAUTHORIZED,
+                Some(SCOPED) => StatusCode::OK,
+                Some(_) => StatusCode::FORBIDDEN,
+            };
+            assert_eq!(statuses[1], expected, "HEAD {authorization:?}");
+        }
     }
 
     #[tokio::test]
@@ -1355,10 +1389,16 @@ mod tests {
             crosschecked_router_match < first_await_after_configuration,
             "CrossChecked router matching must precede the first await after configuration"
         );
+        let router_construction_end = crosschecked_router_match
+            + startup[crosschecked_router_match..]
+                .find("// Build the agent passport API router.")
+                .expect("CrossChecked router construction is followed by the passport router");
+        let router_construction = &startup[crosschecked_router_match..router_construction_end];
         assert!(
-            startup[crosschecked_router_match..=first_await_after_configuration]
-                .contains("postgres_crosschecked_anchor_clock("),
-            "the first CrossChecked router await must be the PostgreSQL anchor clock"
+            !router_construction.contains("postgres_crosschecked_anchor_clock(")
+                && !router_construction.contains("SqliteDurableAnchorSigner")
+                && !router_construction.contains(".await"),
+            "v0.4.0 CrossChecked startup must not read database time, open the signing journal, or await"
         );
         assert!(
             !startup[drop_position + "drop(admin_token);".len()..].contains("admin_token.as_str()"),

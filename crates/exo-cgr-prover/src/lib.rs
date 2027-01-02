@@ -245,8 +245,8 @@ pub fn require_reviewed_guest_image_id(image_id: &[u8; 32]) -> Result<()> {
 /// RISC Zero tool release the fixture generator must run under: the exact
 /// `--version` output of `r0vm` and of `cargo risczero`.
 pub const REVIEWED_RISC0_TOOL_VERSIONS: [(&str, &str); 2] = [
-    ("r0vm", "risc0-r0vm 3.1.0"),
-    ("cargo risczero", "cargo-risczero 3.1.0"),
+    ("r0vm", "risc0-r0vm 3.2.0"),
+    ("cargo risczero", "cargo-risczero 3.2.0"),
 ];
 
 /// Refuse unless `reported` (the trimmed `--version` output of `tool`) is
@@ -488,10 +488,11 @@ mod tests {
 
     #[test]
     fn only_the_reviewed_tool_releases_are_accepted() {
-        require_reviewed_tool_version("r0vm", "risc0-r0vm 3.1.0\n").unwrap();
-        require_reviewed_tool_version("cargo risczero", "cargo-risczero 3.1.0").unwrap();
+        require_reviewed_tool_version("r0vm", "risc0-r0vm 3.2.0\n").unwrap();
+        require_reviewed_tool_version("cargo risczero", "cargo-risczero 3.2.0").unwrap();
         for (tool, reported) in [
             ("r0vm", "risc0-r0vm 3.0.5"),
+            ("r0vm", "risc0-r0vm 3.1.0"),
             ("r0vm", "risc0-r0vm 3.1.1"),
             ("r0vm", "unavailable: No such file or directory"),
             ("r0vm", ""),

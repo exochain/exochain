@@ -14,7 +14,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Generate the committed RISC Zero 3.1.0 receipt fixtures for CGR Identity
+//! Generate the committed RISC Zero 3.2.0 receipt fixtures for CGR Identity
 //! reduction, one Composite and one Groth16, plus a manifest.
 //!
 //! Run from the repository root on the proving runner, from a clean target
@@ -35,7 +35,7 @@
 //!
 //! The generator resolves one `r0vm` executable (`RISC0_SERVER_PATH` if set,
 //! otherwise `r0vm` from `PATH`, as an absolute path), refuses unless that
-//! exact file and `cargo risczero` report the reviewed 3.1.0 release, logs
+//! exact file and `cargo risczero` report the reviewed 3.2.0 release, logs
 //! the executable's path and version, and proves through that same file. It
 //! also refuses unless the git worktree has no tracked modification and no
 //! untracked, non-ignored file outside `crates/exo-cgr-prover/fixtures/`.
@@ -75,9 +75,9 @@ const IMAGE_ID_FILE: &str = "cgr_guest_image_id.hex";
 const MANIFEST_FILE: &str = "cgr_receipt_fixtures_v3_1.json";
 const LEGACY_FILES: [&str; 2] = ["cgr_identity_receipt.cbor", "cgr_identity_envelope.cbor"];
 /// RISC Zero Groth16 trusted-setup / shrink-wrap prover release used by
-/// risc0-groth16 3.0.6 without CUDA.
-const GROTH16_SETUP_ID: &str = "v2026-10-20.1";
-const GROTH16_PROVER_IMAGE: &str = "risczero/risc0-groth16-prover:v2026-10-20.1";
+/// risc0-groth16 3.0.7 without CUDA.
+const GROTH16_SETUP_ID: &str = "v2026-12-01.1";
+const GROTH16_PROVER_IMAGE: &str = "risczero/risc0-groth16-prover:v2026-12-01.1";
 /// RISC Zero crates whose locked versions are recorded in the manifest: the
 /// zkVM, its circuits and the proof-system crates the verifier runs.
 const RECORDED_RISC0_CRATES: [&str; 7] = [
@@ -281,7 +281,7 @@ fn check_proof(format: Format, proof: &CgrProof, expected_envelope: &ProofEnvelo
         format.name(),
         inner_kind(&decoded.inner)
     );
-    // The receipt must name the verifier parameters of the locked 3.1.0
+    // The receipt must name the verifier parameters of the locked 3.2.0
     // verifier for its variant, so the manifest's verification key record is
     // the one that actually accepts it.
     let expected_parameters = match format {
@@ -508,7 +508,7 @@ fn main() {
             "docker": command_output("docker", &["version", "--format", "{{.Server.Version}}"]),
         },
         "verifier": {
-            "note": "Verification key record of the locked risc0-zkvm 3.1.0 verifier. Each committed receipt's verifier_parameters was asserted equal to the matching digest before writing.",
+            "note": "Verification key record of the locked risc0-zkvm 3.2.0 verifier. Each committed receipt's verifier_parameters was asserted equal to the matching digest before writing.",
             "groth16_verifying_key_digest": digest_hex(&groth16_parameters.verifying_key.digest()),
             "groth16_verifier_parameters_digest": digest_hex(&groth16_parameters.digest()),
             "groth16_control_root": digest_hex(&groth16_parameters.control_root),
@@ -532,7 +532,7 @@ fn main() {
     fs::write(out_dir.join(MANIFEST_FILE), manifest_text).expect("write manifest");
 
     println!(
-        "wrote CGR Identity RISC Zero 3.1.0 fixtures: image_id={image_id_hex} trace_hash={} {}={} bytes {}={} bytes",
+        "wrote CGR Identity RISC Zero 3.2.0 fixtures: image_id={image_id_hex} trace_hash={} {}={} bytes {}={} bytes",
         trace.trace_hash,
         COMPOSITE_FILE,
         proofs[0].1.receipt_bytes.len(),

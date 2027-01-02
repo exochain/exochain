@@ -27,6 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The release workflow compares the live canonical SBOM digest with the digest
+  pinned in `tools/test_verify_release_sbom.sh` at the dispatched commit, and
+  stops before any registry write if either is missing or malformed or they
+  differ. `governance/releases/v0.4.0/RC.md` records the refreshed release
+  gates and treats `2fdf7899` as the preparation baseline.
+- Before the GitHub Release is created, the release workflow recomputes the
+  canonical SBOM digest from the 33 downloaded SBOM files and stops release
+  creation unless it equals the digest verified earlier by the release SBOM
+  validation job. This readback protects the attached SBOM files only; registry
+  writes happen earlier.
 - Pull requests targeting `main` must update `README.md` and `CHANGELOG.md`.
   The `docs-gate` CI check enforces this. The `skip-docs-gate` label is a
   documented bypass for the rare case where those files should not change,
@@ -39,6 +49,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tools/test_docs_gate.sh`, covers these cases.
 
 ### Changed
+
+- **Breaking:** CrossChecked anchor authority `provision`, `retire`, and
+  `revoke`, and the admission of new CrossChecked anchor records, are disabled
+  in v0.4.0. The owner commands are refused at dispatch, before any command
+  file, key, or storage is accessed, and change nothing. The registry refuses
+  `provision_authority`, `retire_authority`, `revoke_authority`, and new
+  admissions when called directly. No environment variable, configuration
+  value, option, Cargo feature, or build enables them: the writable registry
+  constructor is private and exists only in the node crate's own unit tests.
+  Configured startup opens the existing registry read-only, creates nothing,
+  and does not open the signing journal or read database time. A valid new
+  `POST` gets 403 `first_effect_enforcement_not_enabled` before anything is
+  reserved or signed. Authenticated readback, byte-identical 200 replay of
+  committed records, and both typed 409 conflicts remain available and need no
+  fresh time. Stored history is checked against the configured pins, and
+  tampered records still fail closed. Independently verifiable first-effect
+  enforcement is not claimed. (#880)
 
 - Production MCP callers must supply exact-action authorization and a shared
   durable execution journal before dispatch (PR #891). Deploy the updated node
@@ -89,6 +116,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Upgrades the RISC Zero host verifier, CGR fixture generator, methods build and
+  zkVM guest from 3.1.0 to the patched 3.2.0 stack (`risc0-zkvm` `3.2.0`,
+  `risc0-build` `3.0.8`; circuits `4.2.0`; `risc0-groth16` `3.0.7`). This
+  fixes `RUSTSEC-2026-0743`, `RUSTSEC-2026-0744`, `RUSTSEC-2026-0745` and
+  `RUSTSEC-2026-0746`. The host verifier keeps default features off and
+  `disable-dev-mode` enabled. This release uses regenerated circuits and a new
+  Groth16 trusted setup, so the CGR guest was rebuilt with locked dependencies
+  and the reviewed guest image id is now
+  `bdd405363677ebfe7169488762822c8034037a8badfe929280c054fe4abe9969`
+  (previously
+  `99e5ac563b5dcb7ff1d8f473e1956c92a12b57ae794a925c665e86b24567c8ed`).
+  The Composite and Groth16 CGR receipt fixtures, the CGR envelope and the
+  fixture manifest were regenerated together from the rebuilt guest. The
+  generator now requires `r0vm` and `cargo-risczero` 3.2.0 and records the
+  Groth16 prover image `v2026-12-01.1`.
+- **Breaking:** RISC Zero 3.1.0 CGR receipts are now rejected by the 3.2.0
+  verifier; such receipts must be regenerated with the rebuilt guest. The
+  previous RISC Zero 3.1.0 Composite and Groth16 receipts and their envelope
+  are kept as legacy rejection fixtures, and
+  `rejects_v3_1_composite_and_groth16_legacy_receipts` checks that both are
+  rejected.
+- `HEAD` requests on the CrossChecked anchor readback route
+  `/api/v1/anchors/crosschecked/{action_hash}` now take the same scoped-bearer
+  check as `GET`, instead of falling through to the public-read path.
 - Adds a time-boxed exception for `RUSTSEC-2026-0620` (`curve25519-dalek`
   `4.1.3` AVX-512 backend; no clean bump while `frost-ed25519` and
   `frost-ristretto255` `3.0.0` pin the `4.x` line). Exception security owner
@@ -99,11 +150,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/audit/RUSTSEC-2026-0620-DISPOSITION-2026-12-04.md`.
   `RUSTSEC-2026-0626` stays enforced. This does not claim the advisory is fixed
   or authorize publication (#928).
-- Upgrades the RISC Zero host verifier, CGR prover, methods build and zkVM
+- Upgraded the RISC Zero host verifier, CGR prover, methods build and zkVM
   guest together to the patched 3.1.0 stack (`risc0-zkvm` `3.1.0`,
   `risc0-build` `3.0.7`; circuits `4.1.0`; `risc0-zkp`, `risc0-binfmt` and
   `risc0-groth16` `3.0.6`; `risc0-core` `3.0.2`; `risc0-zkvm-platform` and
-  `risc0-zkos-v1compat` `2.2.3`). The host verifier keeps default features
+  `risc0-zkos-v1compat` `2.2.3`), superseded by the 3.2.0 upgrade described first in this section.
+  The host verifier keeps default features
   off and now also enables `disable-dev-mode`.
   `tools/test_security_critical_dependencies_pinned.sh` (Gate 7) checks every
   resolved RISC Zero copy in the root, guest, fixture generator, fuzz and
@@ -119,15 +171,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   require `risc0_ok=true`. While `RISC0_DEV_MODE` is enabled in the node
   environment, a receipt-bearing request is a tool error rather than reaching
   RISC Zero's dev-mode panic; nodes must not set it.
-- Replaces the CGR receipt fixtures with real RISC Zero 3.1.0 Composite and
+- Replaced the CGR receipt fixtures with real RISC Zero 3.1.0 Composite and
   Groth16 receipts and a manifest (digests, lockfile digests, tool versions,
   Groth16 setup `v2026-10-20.1` and prover image digest, guest image id, and
   the verification key record: the locked verifier's Groth16 verifying-key
   and verifier-parameters digests and the circuit versions). The generator
-  refuses tools other than `r0vm` and `cargo-risczero` 3.1.0 (checking and
+  refused tools other than `r0vm` and `cargo-risczero` 3.1.0 (checking and
   proving with one resolved `r0vm`), tracked changes or untracked files
   outside the fixtures directory, and a missing Groth16 prover image digest,
-  and records the source git tree, which survives commit re-signing. The pre-upgrade receipt is kept only
+  and records the source git tree, which survives commit re-signing.
+  These fixtures and tool requirements were superseded by the 3.2.0 upgrade.
+  The pre-upgrade receipt is kept only
   to prove it is rejected. `accepts_a_genuinely_valid_groth16_receipt` now
   runs in CI. This does not change VCG-001's pending external review status.
 - The RISC Zero receipt decoder now requires the whole input to be exactly
@@ -150,7 +204,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CGR_GUEST_IMAGE_ID_WORDS` is updated and the Composite and Groth16 receipt
   fixtures, the v3.1 envelope and the fixture manifest are regenerated together
   from the rebuilt guest. The reviewed release SBOM corpus digest is refreshed
-  for the lock change.
+  for the lock change. The subsequent RISC Zero 3.2.0 upgrade changed the guest
+  image id again and regenerated these fixtures.
 
 ## [0.3.1] - 2026-10-23
 

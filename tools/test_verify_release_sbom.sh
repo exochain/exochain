@@ -109,7 +109,15 @@ digest_two="$(run_validator "$raw_root" "$metadata_file" "$lock_file" "$canonica
 # The only component change is ark-crypto-primitives 0.5.0 -> 0.5.1; the only
 # other dependency-edge change is data-encoding-macro-internal now depending
 # on syn 2.0.111 instead of syn 1.0.109.
-expected_digest=dfd65e295833b380dd79193e54ab9c6bf167fa394d638ea490a7707d08cf7893
+# Refreshed for the RISC Zero 3.2.0 remediation (RUSTSEC-2026-0743 through
+# -0746: risc0-zkvm 3.2.0; risc0 circuits 4.2.0; risc0-groth16 3.0.7): the
+# previous digest dfd65e29... was first reproduced from the unmodified lock,
+# then two independent validations of the updated lock produced this digest.
+# Component changes: risc0-zkvm 3.1.0 -> 3.2.0, risc0-groth16 3.0.6 -> 3.0.7,
+# risc0-circuit-{rv32im,recursion,keccak} 4.1.0 -> 4.2.0; hyper-util, quinn,
+# and quinn-udp dependency edges unified from socket2 0.5.10 to the already-
+# locked socket2 0.6.3.
+expected_digest=dd3f5c20aba8657da848c2d55d4aa615051fe8ebbe51025807bbbaf5ebeaf36a
 [ "$digest_one" = "$expected_digest" ] && [ "$digest_two" = "$expected_digest" ] \
   || fail "exact cargo-cyclonedx 0.5.9 corpus did not produce the reviewed canonical digest"
 /usr/bin/diff -ru "$canonical_one" "$canonical_two" >/dev/null \

@@ -91,9 +91,9 @@ impl CrossCheckedBearerVerifier {
 #[derive(Clone)]
 pub struct CrossCheckedAnchorHttpState {
     store: AnchorStore,
-    signer: Arc<dyn DurableAnchorSigner>,
+    signer: Option<Arc<dyn DurableAnchorSigner>>,
     bearer_verifier: CrossCheckedBearerVerifier,
-    clock: Clock,
+    clock: Option<Clock>,
 }
 
 impl fmt::Debug for CrossCheckedAnchorHttpState {
@@ -101,7 +101,7 @@ impl fmt::Debug for CrossCheckedAnchorHttpState {
         formatter
             .debug_struct("CrossCheckedAnchorHttpState")
             .field("store", &self.store)
-            .field("signer_identity", &self.signer.identity())
+            .field("signer_configured", &self.signer.is_some())
             .field("bearer_verifier", &"[REDACTED]")
             .finish_non_exhaustive()
     }
@@ -109,6 +109,25 @@ impl fmt::Debug for CrossCheckedAnchorHttpState {
 
 impl CrossCheckedAnchorHttpState {
     /// Construct route state from a verifier after the raw bearer is dropped.
+    /// Route state for the v0.4.0 boundary: authenticated history only.
+    ///
+    /// No signer and no clock are held, so serving the route needs neither
+    /// the signing journal nor database time.
+    pub fn new_history_only(
+        store: AnchorStore,
+        bearer_verifier: CrossCheckedBearerVerifier,
+    ) -> Self {
+        Self {
+            store,
+            signer: None,
+            bearer_verifier,
+            clock: None,
+        }
+    }
+
+    /// Route state with the write mechanics. Unit-test support only: it is
+    /// compiled only under `cfg(test)`.
+    #[cfg(test)]
     pub fn new(
         store: AnchorStore,
         signer: Arc<dyn DurableAnchorSigner>,
@@ -117,9 +136,9 @@ impl CrossCheckedAnchorHttpState {
     ) -> Self {
         Self {
             store,
-            signer,
+            signer: Some(signer),
             bearer_verifier,
-            clock,
+            clock: Some(clock),
         }
     }
 }
@@ -304,10 +323,22 @@ async fn post_anchor(
     }
 
     let store = state.store.clone();
-    let signer = Arc::clone(&state.signer);
-    let clock = Arc::clone(&state.clock);
+    let signer = state.signer.clone();
+    let clock = state.clock.clone();
     let body = body.to_vec();
     let result = tokio::task::spawn_blocking(move || {
+        if store.writes_disabled() {
+            // v0.4.0 boundary: exact committed replay and typed conflicts are
+            // answered from stored records in a read-only transaction. Any
+            // other request is refused before the clock is read and before
+            // anything is reserved or signed. No signer is opened.
+            return store.replay_or_refuse("POST", ANCHOR_PATH, "application/cbor", &body);
+        }
+        let (Some(signer), Some(clock)) = (signer, clock) else {
+            return Err(AnchorStoreError::Storage(
+                "write mechanics are not configured".into(),
+            ));
+        };
         let now = clock().map_err(|_| AnchorStoreError::Storage("clock unavailable".into()))?;
         store.record(
             SubmissionContext {
@@ -400,6 +431,10 @@ fn store_error_response(error: AnchorStoreError) -> Response {
         AnchorStoreError::Conflict(AnchorConflictKind::ActionHash) => {
             error_response(StatusCode::CONFLICT, "action_hash_conflict")
         }
+        AnchorStoreError::FirstEffectEnforcementWithheld => error_response(
+            StatusCode::FORBIDDEN,
+            "first_effect_enforcement_not_enabled",
+        ),
         AnchorStoreError::Codec(_) => error_response(StatusCode::BAD_REQUEST, "invalid_request"),
         AnchorStoreError::AuthorityValidation(_)
         | AnchorStoreError::AuthorityNotFound

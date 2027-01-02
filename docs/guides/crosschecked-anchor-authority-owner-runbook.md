@@ -1,6 +1,7 @@
 # CrossChecked Anchor Authority Owner Runbook
 
-This runbook provisions, rotates, or retires one CrossChecked child authority in
+This runbook describes how one CrossChecked child authority is provisioned,
+rotated, or retired in
 the node-local durable `crosschecked_anchor_authorities` registry. It does not
 issue a receipt, establish consensus finality, or make an underlying
 CrossChecked conclusion true.
@@ -35,6 +36,339 @@ requires a separately specified and reviewed protocol change.
 This is the specialized CrossChecked commitment contract. EXOCHAIN 0.2.6 has no
 generic `TransparencyLog` or `/v1/anchor` API, shared fleet sequence namespace,
 batch-anchor endpoint, or measured fleet-throughput guarantee.
+
+## v0.4.0 boundary: lifecycle changes and new admissions are disabled
+
+In v0.4.0 the node does not claim independently verifiable first-effect
+enforcement, and everything that would rely on that claim is turned off:
+
+- `exochain crosschecked-anchor-authority provision`, `retire`, and `revoke`
+  are refused. The command exits with an error, prints
+  `CrossChecked anchor authority provision, retire and revoke are disabled in
+  v0.4.0`, changes no authority state, and writes no package. An exact rerun
+  of an earlier command is refused as well. The refusal comes first, at
+  dispatch: the command reads no command file, no key file and no
+  authorization file, and it neither opens nor creates anything in the data
+  directory. Missing or malformed inputs get the same refusal.
+- `POST /api/v1/anchors/crosschecked` admits no new record. A valid new
+  request gets `403` with `error_code`
+  `first_effect_enforcement_not_enabled`. Nothing is reserved, signed, or
+  stored for it.
+- The registry refuses `provision_authority`, `retire_authority`,
+  `revoke_authority`, and every new admission when it is called directly, so
+  no other entry point of the node reaches them.
+
+This holds when every route setting is present and every input is valid and
+correctly signed. No environment variable, configuration value, command
+option, Cargo feature, or build of the node enables these operations. The one
+registry constructor that permits writes is private to the node crate and
+exists only while that crate's own unit tests are compiled. A program that
+depends on the crate cannot name it.
+
+What stays available with the route configured:
+
+- authenticated readback, `GET /api/v1/anchors/crosschecked/:action_hash`;
+- exact replay: a `POST` of the byte-identical request of a committed record
+  returns `200` with the byte-identical stored response;
+- typed `409` conflicts for a request that reuses a committed idempotency key
+  (`idempotency_key_conflict`) or action hash (`action_hash_conflict`).
+
+None of these needs fresh time. Configured startup opens the existing
+registry read-only. It creates no directory and no registry, does not open or
+create the signing journal `signatures.sqlite3`, and does not read database
+time. Replay and conflict checks run in a read-only transaction. At start the
+node checks the registry's schema version and compares its stored policy with
+the configured pins; a registry that is missing, or whose stored policy
+differs, stops startup. Every stored record is authenticated again whenever it
+is read, and a record that fails this check is not served. At start the node
+logs a warning that new admissions and lifecycle changes are disabled.
+
+The registry keeps the schema it was written with
+(`crosschecked_anchor_store_v2_frost_governed`). The node never migrates it
+and never writes to it. A lifecycle event in it holds one application time,
+read from the host that wrote it. The node checks only that this time lies in
+the signed authorization window. It is not evidence of when an event took
+effect and must not be presented as such.
+
+The operations stay disabled, and the first-effect claim stays withheld, until
+independently verifiable first-effect enforcement exists and has been
+reviewed. The sections below describe the lifecycle procedures as they were
+designed. Do not read any of them as available in v0.4.0, and do not attempt
+to work around a refusal.
+
+### Upgrade and rollback: keeping older writers out
+
+Read-only serving is a property of this release's binary, not of the files.
+SQLite has no owner: the read-only connection and the disabled operations
+apply only to the connections this node opens, and because the node writes
+nothing, nothing in the files records that they were upgraded. Any other
+process that opens the same files can still write to them. Builds without
+this boundary, including commit `2fdf7899`, admit new records and run
+`provision`, `retire`, and `revoke`. A read-only process alone therefore
+cannot keep older writers out across versions; the procedure below has to
+fence them.
+
+This matters for writes an older node left unfinished. That node reserves a
+recorded time in `signatures.sqlite3`, signs the receipt and the response
+there, and only then commits the record to `records.sqlite3`. If it was
+stopped in between, the journal holds a reservation, and possibly one or both
+signatures, for a request that has no record. This release never finishes such
+a request and never opens the journal: an identical retry gets
+`403 first_effect_enforcement_not_enabled`, readback gets
+`404 anchor_not_found`, and no row of either file changes. An older node
+given the same files finishes it on the next identical retry and commits a
+new record.
+
+Enforced by this binary: it opens the registry read-only, never migrates it,
+refuses every admission and lifecycle change, never opens the signing
+journal, never uses an interrupted reservation or signature, does not create
+a registry, and refuses to start on a registry written under different pins.
+
+Enforced only by operations: that no other process, of any version, opens
+these files for writing, now or after a rollback.
+
+Upgrade:
+
+1. List every writer of the node data directory: each service, container,
+   replica, and host that runs a node on it, and every script or scheduled job
+   that runs `exochain crosschecked-anchor-authority`.
+2. Stop all of them and make sure they cannot start again: disable and mask the
+   service unit, scale the old deployment to zero and remove it from
+   orchestration, and remove the old binary or image from every place that can
+   start it against this directory. Confirm that no process has
+   `records.sqlite3`, `records.sqlite3-wal`, `records.sqlite3-shm`, or
+   `signatures.sqlite3` open, for example with `fuser`.
+3. While everything is stopped, back up those files, and any `-journal` file,
+   together as one set, and record their SHA-256 digests and the row count of
+   every table. Include the WAL, shared-memory, and rollback-journal sidecars
+   of both `records.sqlite3` and `signatures.sqlite3` whenever they exist, and
+   restore the complete set together. Leave interrupted reservations and
+   signatures in place.
+4. Install the new binary. Before starting it, verify its SHA-256 against the
+   recorded digest of a verified build known to enforce the disabled-write
+   boundary and to include the RISC Zero 3.2.0 verifier, as in rollback
+   step 8. Complete the pre-start CGR acceptance and rejection check below.
+   If the digest does not match or that check does not pass, leave the node
+   stopped. Then start exactly one node on the directory, with the same route
+   settings the registry was written under: the bearer token, expected
+   audience, intermediate DID, key ID and public key, node key ID, and the
+   governance FROST public key and key epoch.
+5. Confirm the start log carries the warning that new admissions and
+   lifecycle changes are disabled. Check one `GET` and one byte-identical
+   `POST` replay against responses you hold, and compare the row counts and
+   table contents of both files with the backup. Compare tables, not file
+   digests: SQLite read-only access may create `records.sqlite3-wal` and
+   `records.sqlite3-shm`, or update the shared-memory file. Do not rely on a
+   reader to checkpoint or remove the WAL. Retain all sidecars present.
+   This release leaves the logical rows unchanged; it does not guarantee that
+   every sidecar byte remains unchanged. Complete the post-start confirmation
+   below before resuming traffic, and follow the CGR acceptance and rejection
+   check before and after every restart.
+6. Keep the old binary and deployment unavailable for as long as the registry
+   is kept.
+
+Rollback: route-off fallback
+
+Reverting the binary must not restore writes while the first-effect boundary
+is withheld, and it must not bring back a CGR proof verifier from before the
+RISC Zero 3.2.0 upgrade. The only permitted rollback in that state is the
+route-off fallback below, and only onto a build that includes both the
+RISC Zero 3.2.0 verifier and the disabled-write boundary. An earlier binary
+without the RISC Zero 3.2.0 upgrade, including commit `2fdf7899`, must not be
+started at all, even with the route off and the stores fenced: that binary
+registers the CGR proof verification tool independently of the CrossChecked
+route and verifies receipts with RISC Zero 3.1.0. Turning the route off
+therefore does not disable that tool, and starting the binary could change
+which receipts are trusted.
+If no permitted fallback build is available, leave the node stopped. Do not
+start an older writer with access to the retained stores, and do not exercise
+a write-enabling rollback on operational files.
+
+1. Stop the node and every other process, scheduled job, replica, and script
+   that can access its data directory. Prevent automatic restarts while
+   switching. Confirm that no process has either database or any sidecar open.
+2. Before changing the installed binary or any startup configuration, remove
+   all CrossChecked anchor route settings from every service, container,
+   deployment template, and environment file that can start the node:
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_BEARER_TOKEN`,
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_EXPECTED_AUDIENCE`,
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_INTERMEDIATE_DID`,
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_INTERMEDIATE_KEY_ID`,
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_INTERMEDIATE_PUBLIC_KEY_HEX`,
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_NODE_KEY_ID`,
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_GOVERNANCE_FROST_PUBLIC_KEY_HEX`, and
+   `EXOCHAIN_CROSSCHECKED_ANCHOR_GOVERNANCE_FROST_KEY_EPOCH`.
+   Unset them entirely; leaving only some of them makes startup fail.
+3. While everything is stopped, back up `records.sqlite3` and
+   `signatures.sqlite3` together with every `-wal`, `-shm`, and `-journal`
+   file present for either database, as one consistent set. Do not copy only
+   the main database files or discard sidecars: a WAL or rollback journal can
+   contain data needed to recover the database. Record the row contents of
+   every table, including interrupted reservations and signatures.
+4. While everything remains stopped, move the entire
+   `<data-dir>/crosschecked_anchor` directory, including all sidecars, outside
+   the node data directory to a protected location. Keep the backup protected
+   as well. Use operating-system ownership and permissions, or a mount
+   namespace or container volume configuration, to deny the old service
+   account and every old process access to both locations. Do not leave a
+   symlink, hard link, or mount that exposes them. The old process must not be
+   root or otherwise able to bypass or remove this restriction. Disabling the
+   HTTP route alone does not disable the older binary's owner commands
+   (`provision`, `retire`, and `revoke`); keep those commands, their scripts,
+   and their scheduled jobs disabled too.
+5. Record proof under the old process's service identity and isolation
+   settings that it cannot read, write, or replace either retained location
+   or any file in it. If the fence cannot be established or verified, leave
+   the node stopped.
+6. Do not install or start an earlier binary that lacks the RISC Zero 3.2.0
+   upgrade. Install only a fallback build from a source commit that includes
+   both the RISC Zero 3.2.0 verifier and the disabled-write boundary. Before
+   starting it, verify that the installed binary's SHA-256 matches the
+   recorded digest of a verified build from such a source commit, as in
+   step 8. Before starting it, also complete the pre-start CGR acceptance and
+   rejection check below. If no such build is available, the digest does not
+   match, or that check does not pass, leave the node stopped and the stores
+   fenced. Start the verified fallback with
+   the route settings still absent. Using the former route bearer only for
+   these probes, send GET to
+   `/api/v1/anchors/crosschecked/<action_hash>` for a known committed action,
+   and send the byte-identical committed request to POST
+   `/api/v1/anchors/crosschecked`. Neither request may succeed or return the
+   stored response. A 403 alone does not prove that the route is off, because
+   an enabled route can also return 403. Confirm in the effective process
+   environment that all eight route settings are absent, and that the startup
+   log does not say the CrossChecked route is enabled. Keep the bearer out of
+   logs and command-line arguments. The fallback node will not serve
+   CrossChecked history while the route is off. Keep the route off and the
+   stores fenced across every restart, reboot, redeployment, and automatic
+   recovery. Check again after
+   each restart. If the node creates a new `crosschecked_anchor` directory or
+   serves the route, stop it: the fallback is not safely configured.
+   Withhold traffic until the post-start confirmation below passes. Follow the
+   CGR acceptance and rejection check before and after every restart, reboot,
+   redeployment, and automatic recovery. If that check does not pass, stop the
+   node.
+7. From a separate trusted operator account, compare the logical rows with
+   the backup by inspecting a disposable copy of the complete file set.
+   Unchanged rows do not imply unchanged file bytes: SQLite read-only access
+   can create auxiliary WAL and shared-memory files or update shared memory.
+   WAL and shared-memory files may remain after the reader closes.
+8. To return to history-only service, stop the fallback node and confirm that
+   it and all old commands cannot restart. Install the reviewed build that
+   enforces the disabled-write boundary and includes the RISC Zero 3.2.0
+   verifier. Do not rely on the version string:
+   the earlier write-enabled commit `2fdf7899` also reports `exochain 0.4.0`.
+   Before restoring any store or route setting, verify that the installed
+   binary's SHA-256 matches the recorded digest of a verified build from a
+   source commit known to enforce this boundary and to include the
+   RISC Zero 3.2.0 verifier. Also complete the pre-start CGR acceptance and
+   rejection check below. If the digest does not match or that check does not
+   pass, leave the node stopped and the stores fenced. Only then restore the
+   retained directory with all sidecars to its original location, and restore the
+   original custody permissions and route settings only for that build.
+   Start it read-only, confirm that the startup log warns that new admissions
+   and authority lifecycle changes are disabled, and compare the rows again.
+   If that warning is absent, stop the node and restore the fence. Complete
+   the post-start confirmation below before resuming traffic. Follow the CGR
+   acceptance and rejection check before and after every restart. Restoring
+   route settings to an older binary is not permitted while the first-effect
+   boundary is withheld.
+
+CGR acceptance and rejection check
+
+Apply this check to the release candidate and to every fallback build. The
+required results are:
+
+- Both current receipts succeed: the Composite receipt
+  `cgr_identity_v3_1_composite_receipt.cbor` and the Groth16 receipt
+  `cgr_identity_v3_1_groth16_receipt.cbor`, each under the current envelope
+  `cgr_identity_v3_1_envelope.cbor`, return success with `replay_ok=true`
+  and `risc0_ok=true`.
+- Both prior RISC Zero 3.1.0 receipts are rejected: the Composite legacy
+  receipt `cgr_identity_v3_1_composite_legacy_receipt.cbor` and the Groth16
+  legacy receipt `cgr_identity_v3_1_groth16_legacy_receipt.cbor`, each under
+  the current envelope and under the legacy envelope
+  `cgr_identity_v3_1_legacy_envelope.cbor`, return a tool error with
+  `risc0_ok=false` even though `replay_ok=true`.
+
+The fixtures are in `crates/exo-cgr-prover/fixtures/`. The two current receipts
+named above were generated with RISC Zero 3.2.0, although their file names
+still contain `v3_1`; the two prior receipts named above are the
+`_legacy_receipt` files. The node test
+`execute_verify_cgr_proof_accepts_current_and_rejects_v3_1_legacy_receipts` in
+`crates/exo-node/src/mcp/tools/proofs.rs` makes exactly these six calls to the
+handler of `exochain_verify_cgr_proof`. It compiles a separate test executable
+from the source and does not run the installed binary.
+
+This node limits each MCP JSON-RPC message to 65,536 bytes
+(`MAX_JSON_RPC_MESSAGE_BYTES` in `crates/exo-node/src/mcp/handler.rs`), on both
+stdio and HTTP+SSE. A request carries the receipt as hexadecimal text, two
+characters per byte. The current and legacy Composite fixture receipts named
+above are 317,208 and 317,218 bytes, so even their hexadecimal text alone
+exceeds that limit. This node refuses those requests as too large without
+verifying the receipt. The current and legacy Groth16 fixture receipts are
+3,285 and 3,291 bytes, and their requests fit within the limit.
+
+Pre-start check. Before the first start, and before every restart, complete
+these steps while the node is stopped:
+
+1. Run that node test from the exact source commit of the installed build.
+   Record the result with that source commit, the build configuration (target,
+   profile, and Cargo features), and the SHA-256 of the binary verified as
+   built from that source commit and configuration. A recorded passing result
+   may be reused only if the source commit, build configuration, and binary
+   digest are unchanged.
+2. Verify that the installed binary's SHA-256 matches that recorded digest. Do
+   this before running the installed binary.
+3. Start a separate `exochain mcp` process over stdio from that installed
+   binary. Set `--data-dir` to a new disposable directory, separate from the
+   node's data directory and without access to the retained stores. Unset all
+   eight CrossChecked route settings and `RISC0_DEV_MODE` for that process.
+   Send `tools/call` requests to `exochain_verify_cgr_proof` for the three
+   Groth16 cases above: the current Groth16 receipt under the current envelope,
+   and the legacy Groth16 receipt under the current envelope and under the
+   legacy envelope. Compare the results with the required results above. Record
+   the three results with the same binary SHA-256, and stop that process
+   afterwards.
+
+The node test covers both receipt kinds at the source level. The separate
+process shows that the installed binary itself accepts and rejects the Groth16
+receipts; it cannot receive the Composite fixture receipts as MCP requests. A
+refusal because a request is too large, or a rejection caused by
+`RISC0_DEV_MODE`, is not one of the six required results. Send the Groth16
+requests with the authorization that the MCP server requires for tool calls.
+
+Post-start confirmation. After every start or restart, withhold traffic until
+the running node's executable is confirmed to have the same recorded SHA-256
+(on Linux, hash `/proc/<pid>/exe`), and `RISC0_DEV_MODE` is confirmed not to be
+enabled in its effective environment. If automatic restart, reboot, or recovery
+cannot enforce the pre-start check and withhold traffic until this confirmation
+passes, prevent automatic restarts and start the node manually while this
+procedure applies.
+
+If any digest differs, any required result is missing or different, or any part
+of the check cannot be completed, stop the node or leave it stopped, and keep
+the CrossChecked stores fenced. Do not serve CGR proof verification from a
+build that has not passed this check.
+
+Rehearse this route-off rollback and a restart on a disposable copy made from
+a consistent backup of both databases and all sidecars. Use only a permitted
+fallback build for the rehearsal; do not start a binary without the
+RISC Zero 3.2.0 upgrade, even on a disposable copy. Record each binary's
+source commit and SHA-256, the route responses before and after restart,
+proof that the old writer cannot access the retained stores, the logical
+row comparison, and the CGR acceptance and rejection check result after each
+start.
+Keep other disposable copies and backups inaccessible to that old writer as
+well. Check the fence under the old process's service identity without
+starting the old binary. This rehearsal is operator evidence; merging a
+package does not require a live rollback.
+
+- Never run an old and a new node on the same files at once. A running new
+  node does not stop an old one from writing.
+- A later change that enables writes requires independently verifiable
+  first-effect enforcement and a separate reviewed release. Reverting a
+  binary is not that change.
 
 ## Safety boundary
 

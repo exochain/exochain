@@ -1779,6 +1779,9 @@ mod tests {
     const V3_1_ENVELOPE: &str = "cgr_identity_v3_1_envelope.cbor";
     const LEGACY_RECEIPT: &str = "cgr_identity_receipt.cbor";
     const LEGACY_ENVELOPE: &str = "cgr_identity_envelope.cbor";
+    const V3_1_LEGACY_COMPOSITE_RECEIPT: &str = "cgr_identity_v3_1_composite_legacy_receipt.cbor";
+    const V3_1_LEGACY_GROTH16_RECEIPT: &str = "cgr_identity_v3_1_groth16_legacy_receipt.cbor";
+    const V3_1_LEGACY_ENVELOPE: &str = "cgr_identity_v3_1_legacy_envelope.cbor";
 
     fn cgr_fixture(name: &str) -> Vec<u8> {
         let path = format!(
@@ -1869,6 +1872,60 @@ mod tests {
             text.contains("RISC Zero receipt verification failed"),
             "{text}"
         );
+    }
+
+    /// Node-level acceptance and rejection check for the RISC Zero 3.2.0
+    /// verifier: both current receipts verify, and both RISC Zero 3.1.0
+    /// legacy receipts (Composite and Groth16) are tool errors with
+    /// `risc0_ok=false` even though the replay succeeds, under the current
+    /// envelope and under the envelope committed with them.
+    #[test]
+    fn execute_verify_cgr_proof_accepts_current_and_rejects_v3_1_legacy_receipts() {
+        let no_dev_mode = |_: &str| None;
+        for file in [COMPOSITE_RECEIPT, GROTH16_RECEIPT] {
+            let params =
+                identity_proof_params(&cgr_envelope_fixture(V3_1_ENVELOPE), &cgr_fixture(file));
+            let result =
+                execute_verify_cgr_proof_with_env(&params, &NodeContext::empty(), &no_dev_mode);
+            let text = result.content[0].text();
+            assert!(
+                !result.is_error,
+                "{file}: current receipt must verify: {text}"
+            );
+            let v: Value = serde_json::from_str(text).expect("valid JSON");
+            assert_eq!(v["replay_ok"], true, "{file}: {text}");
+            assert_eq!(v["risc0_ok"], true, "{file}: {text}");
+        }
+
+        for receipt_file in [V3_1_LEGACY_COMPOSITE_RECEIPT, V3_1_LEGACY_GROTH16_RECEIPT] {
+            let receipt = cgr_fixture(receipt_file);
+            for (label, envelope_file, expected_error) in [
+                (
+                    "current envelope",
+                    V3_1_ENVELOPE,
+                    "RISC Zero receipt verification failed",
+                ),
+                (
+                    "legacy envelope",
+                    V3_1_LEGACY_ENVELOPE,
+                    "envelope does not match the CGR envelope derived from the replayed trace and the trusted guest image id",
+                ),
+            ] {
+                let case = format!("{receipt_file} under the {label}");
+                let params = identity_proof_params(&cgr_envelope_fixture(envelope_file), &receipt);
+                let result =
+                    execute_verify_cgr_proof_with_env(&params, &NodeContext::empty(), &no_dev_mode);
+                let text = result.content[0].text();
+                assert!(
+                    result.is_error,
+                    "{case}: RISC Zero 3.1.0 receipt must be a tool error, never success: {text}"
+                );
+                let v: Value = serde_json::from_str(text).expect("valid JSON");
+                assert_eq!(v["replay_ok"], true, "{case}: replay must succeed: {text}");
+                assert_eq!(v["risc0_ok"], false, "{case}: {text}");
+                assert_eq!(v["error"], expected_error, "{case}: {text}");
+            }
+        }
     }
 
     #[test]

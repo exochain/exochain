@@ -20,3 +20,18 @@
 
 pub mod crosschecked_anchor_http;
 pub mod crosschecked_anchor_store;
+
+// The mechanics tests address this crate by the name its callers use.
+#[cfg(test)]
+extern crate self as exo_node;
+
+#[cfg(test)]
+#[path = "../tests/support/crosschecked_anchor_governance.rs"]
+mod crosschecked_anchor_governance_support;
+// Existing HTTP and persistence mechanics tests, kept under test-only code:
+// the shipped registry handle no longer writes, so these tests open the
+// test-only mechanics handle.
+#[cfg(test)]
+mod crosschecked_anchor_http_mechanics_tests;
+#[cfg(test)]
+mod crosschecked_anchor_store_mechanics_tests;

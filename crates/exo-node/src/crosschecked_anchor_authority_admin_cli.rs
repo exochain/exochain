@@ -178,7 +178,42 @@ struct RedactedOwnerCommandOutput<'a> {
     package_sha256: String,
 }
 
+/// Whether an owner command is carried out at all.
+///
+/// In v0.4.0 every command the binary dispatches is `Withheld`. The other
+/// variant exists only in this binary's unit tests, where it exercises input
+/// validation; the registry it reaches still refuses every change.
+#[derive(Clone, Copy)]
+enum OwnerCommandBoundary {
+    Withheld,
+    #[cfg(test)]
+    InputValidation,
+}
+
+impl OwnerCommandBoundary {
+    fn require_enabled(self) -> anyhow::Result<()> {
+        match self {
+            Self::Withheld => Err(anyhow::anyhow!(
+                "CrossChecked anchor authority provision, retire and revoke are disabled in v0.4.0: \
+                 independently verifiable first-effect enforcement is not enabled; nothing was read or changed"
+            )),
+            #[cfg(test)]
+            Self::InputValidation => Ok(()),
+        }
+    }
+}
+
+/// Refuse the command at dispatch: no input file is opened, no key is read,
+/// no signature is made, and the node data directory is not touched.
 pub fn run(command: CrossCheckedAnchorAuthorityCommand) -> anyhow::Result<()> {
+    dispatch(command, OwnerCommandBoundary::Withheld)
+}
+
+fn dispatch(
+    command: CrossCheckedAnchorAuthorityCommand,
+    boundary: OwnerCommandBoundary,
+) -> anyhow::Result<()> {
+    boundary.require_enabled()?;
     match command {
         CrossCheckedAnchorAuthorityCommand::Provision(args) => provision(args),
         CrossCheckedAnchorAuthorityCommand::Retire(args) => {
@@ -681,3 +716,6 @@ fn write_redacted_summary(operation: &str, package_bytes: &[u8]) -> anyhow::Resu
         .write_all(b"\n")
         .map_err(|_| anyhow::anyhow!("redacted owner output write failed"))
 }
+
+#[cfg(test)]
+mod mechanics_tests;

@@ -81,11 +81,7 @@ use std::{
 
 use clap::Parser;
 use cli::{Cli, Command};
-use exo_core::{
-    error::ExoError,
-    hlc::HybridClock,
-    types::{Did, PublicKey},
-};
+use exo_core::types::{Did, PublicKey};
 use exo_node::{
     crosschecked_anchor_http::{
         CROSSCHECKED_ANCHOR_BEARER_ENV, CROSSCHECKED_ANCHOR_EXPECTED_AUDIENCE_ENV,
@@ -93,10 +89,9 @@ use exo_node::{
         CROSSCHECKED_ANCHOR_GOVERNANCE_FROST_PUBLIC_KEY_ENV,
         CROSSCHECKED_ANCHOR_INTERMEDIATE_DID_ENV, CROSSCHECKED_ANCHOR_INTERMEDIATE_KEY_ID_ENV,
         CROSSCHECKED_ANCHOR_INTERMEDIATE_PUBLIC_KEY_ENV, CROSSCHECKED_ANCHOR_NODE_KEY_ID_ENV,
-        CrossCheckedAnchorHttpState, CrossCheckedAnchorStartupConfig, SqliteDurableAnchorSigner,
-        crosschecked_anchor_router,
+        CrossCheckedAnchorHttpState, CrossCheckedAnchorStartupConfig, crosschecked_anchor_router,
     },
-    crosschecked_anchor_store::{AnchorStore, DurableAnchorSigner},
+    crosschecked_anchor_store::AnchorStore,
 };
 #[cfg(feature = "unaudited-infrastructure-holons")]
 use holons::{HolonActorKey, HolonEvent, HolonManagerConfig};
@@ -555,41 +550,6 @@ fn crosschecked_anchor_startup_config_from_values(
         raw_bearer.zeroize();
     }
     result
-}
-
-async fn postgres_crosschecked_anchor_clock(
-    pool: sqlx::PgPool,
-) -> anyhow::Result<Arc<dyn Fn() -> Result<exo_core::types::Timestamp, String> + Send + Sync>> {
-    const DATABASE_TIME_QUERY: &str =
-        "SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT";
-    let initial: i64 = sqlx::query_scalar(DATABASE_TIME_QUERY)
-        .fetch_one(&pool)
-        .await
-        .map_err(|error| anyhow::anyhow!("CrossChecked anchor clock unavailable: {error}"))?;
-    u64::try_from(initial)
-        .map_err(|_| anyhow::anyhow!("CrossChecked anchor clock returned a negative timestamp"))?;
-
-    let runtime = tokio::runtime::Handle::current();
-    let physical_pool = pool;
-    let clock = Arc::new(Mutex::new(HybridClock::with_fallible_wall_clock(
-        move || {
-            let physical_ms: i64 = runtime
-                .block_on(sqlx::query_scalar(DATABASE_TIME_QUERY).fetch_one(&physical_pool))
-                .map_err(|error| ExoError::ClockUnavailable {
-                    reason: error.to_string(),
-                })?;
-            u64::try_from(physical_ms).map_err(|_| ExoError::ClockUnavailable {
-                reason: "database returned a negative timestamp".into(),
-            })
-        },
-    )));
-    Ok(Arc::new(move || {
-        clock
-            .lock()
-            .map_err(|_| "CrossChecked anchor HLC lock poisoned".to_owned())?
-            .now()
-            .map_err(|error| error.to_string())
-    }))
 }
 
 fn dagdb_node_scope_from_env() -> anyhow::Result<(String, String)> {
@@ -1188,31 +1148,27 @@ async fn start_node(
 
     let crosschecked_anchor_router = match crosschecked_anchor_config {
         Some(config) => {
+            // v0.4.0 boundary: open existing authenticated history read-only.
+            // Nothing is created: no directory, no registry, no signing
+            // journal. No signer is opened and database time is not read, so
+            // startup needs neither the signing journal nor a time source.
             let persistence_dir = data_dir.join("crosschecked_anchor");
-            std::fs::create_dir_all(&persistence_dir).map_err(|error| {
-                anyhow::anyhow!(
-                    "CrossChecked anchor persistence directory unavailable at {}: {error}",
-                    persistence_dir.display()
-                )
-            })?;
             let store_config =
                 config.store_config(node_identity.did.to_string(), *node_identity.public_key());
-            let signer_identity = store_config.node_identity.clone();
             let store = AnchorStore::open(persistence_dir.join("records.sqlite3"), store_config)?;
-            let signer = Arc::new(SqliteDurableAnchorSigner::open(
-                persistence_dir.join("signatures.sqlite3"),
-                signer_identity,
-                Arc::clone(&sign_fn),
-            )?);
-            let signer: Arc<dyn DurableAnchorSigner> = signer;
-            let clock = postgres_crosschecked_anchor_clock(gateway_pool.clone()).await?;
             let bearer_verifier = config.bearer_verifier();
             let state =
-                CrossCheckedAnchorHttpState::new(store, signer, bearer_verifier.clone(), clock);
+                CrossCheckedAnchorHttpState::new_history_only(store, bearer_verifier.clone());
             scoped_bearer_auth = scoped_bearer_auth.with_crosschecked_anchor(bearer_verifier);
             tracing::info!(
                 route = exo_api::crosschecked_anchor::ANCHOR_PATH,
                 "CrossChecked commitment-only anchor route enabled; credential material omitted from logs"
+            );
+            tracing::warn!(
+                route = exo_api::crosschecked_anchor::ANCHOR_PATH,
+                "CrossChecked new admissions and authority lifecycle changes are disabled in v0.4.0: \
+                 independently verifiable first-effect enforcement is not enabled; \
+                 authenticated readback and exact committed replay remain available"
             );
             Some(crosschecked_anchor_router(state))
         }

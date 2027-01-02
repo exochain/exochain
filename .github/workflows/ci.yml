@@ -623,6 +623,10 @@ jobs:
         env:
           PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: bash tools/test_verify_release_sbom.sh
+      - name: Real canonical SBOM release attachment readback
+        env:
+          PYTHON: ${{ steps.setup-python.outputs.python-path }}
+        run: '"$PYTHON" -B -u tools/test_release_sbom_digest_gate.py --real-inventory'
       - name: Upload SBOM artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
